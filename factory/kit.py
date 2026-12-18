@@ -19,6 +19,11 @@ TEMPLATES = {
     ".factory/roles/reviewer.md": "reviewer.md",
     ".github/ISSUE_TEMPLATE/factory-task.yml": "factory-task.yml",
 }
+# The GitHub backend's workflows, for `factory init --github`.
+GITHUB_TEMPLATES = {
+    ".github/workflows/factory-dispatch.yml": "factory-dispatch.yml",
+    ".github/workflows/factory-job.yml": "factory-job.yml",
+}
 
 DEV_ENVIRONMENTS = (
     ".devcontainer/devcontainer.json",
@@ -56,10 +61,10 @@ def template(name: str) -> str:
     return (files("factory") / "templates" / name).read_text(encoding="utf-8")
 
 
-def init(root: Path) -> list[tuple[str, bool]]:
+def init(root: Path, github: bool = False) -> list[tuple[str, bool]]:
     """Write each kit file that's missing. Returns each path and whether it was written."""
     written = []
-    for target, name in TEMPLATES.items():
+    for target, name in (TEMPLATES | GITHUB_TEMPLATES if github else TEMPLATES).items():
         path = root / target
         if path.exists():
             written.append((target, False))

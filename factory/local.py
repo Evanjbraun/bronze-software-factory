@@ -4,20 +4,18 @@ It drives the same `dispatch` as every backend. Runs are synchronous, the reposi
 branches stand in for the PR, and the checks run in a fresh checkout of the exact commit.
 """
 
-import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from factory import git, proc
+from factory import git
 from factory.contract import acceptance_test_files
 from factory.dispatch import dispatch
-from factory.gates import evaluate
+from factory.evidence import checks_for, gates_for
 from factory.harness import Harness
 from factory.limits import Limits
 from factory.model import (
     CancelRun,
-    Checks,
     ChecksFinished,
     Command,
     Contract,
@@ -114,34 +112,12 @@ class LocalBackend:
                 raise ValueError(f"unknown command {command!r}")
 
     def _gates(self, task: Task, sha: str) -> GatesFinished:
-        allowed = task.contract.allowed_paths if task.contract else ()
-        changes = git.changes(self.repo, task.base_sha, sha)
-        results = evaluate(changes, self.policy, allowed, task.frozen_tests)
-        return GatesFinished(id=f"gates:{sha}", task=task.id, sha=sha, results=results)
+        return gates_for(self.repo, task, sha, self.policy)
 
     def _checks(self, task: Task, sha: str) -> ChecksFinished:
-        """The local stand-in for CI: the repository's checks and the acceptance checks."""
-        acceptance = tuple(c.check for c in task.contract.acceptance) if task.contract else ()
-        commands = list(dict.fromkeys((*self.workflow.checks, *acceptance)))
         log = self.logs / task.id / f"checks-{sha[:12]}.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
         timeout_s = self.limits.attempt_timeout_min * 60
-        workdir = Path(tempfile.mkdtemp(prefix=f"factory-checks-{task.id}-")) / "checkout"
-        git.add_worktree(self.repo, workdir, sha)
-        failing, output = [], []
-        try:
-            for command in (*self.workflow.setup, *commands):
-                done = proc.run(command, workdir, timeout_s)
-                passed = done.code == 0 and not done.timed_out
-                output.append(f"$ {command}\n{done.out}{done.err}exit {done.code}\n")
-                if not passed:
-                    failing.append(command)
-                    if command in self.workflow.setup:
-                        break
-        finally:
-            git.remove_worktree(self.repo, workdir)
-            workdir.parent.rmdir()
-        log.write_text("\n".join(output), encoding="utf-8")
-        self.say(f"checks on {sha[:12]}: " + (f"failing {failing}" if failing else "passed"))
-        checks = Checks(failing=tuple(failing), url=log.as_uri())
-        return ChecksFinished(id=f"checks:{sha}", task=task.id, sha=sha, checks=checks)
+        finished = checks_for(self.repo, task, sha, self.workflow, timeout_s, log)
+        failing = finished.checks.failing
+        self.say(f"checks on {sha[:12]}: " + (f"failing {list(failing)}" if failing else "passed"))
+        return finished

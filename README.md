@@ -17,9 +17,12 @@ Private, in development. Built so far:
 - the review packet and the morning report;
 - the repository kit: `factory init` and `factory doctor`;
 - the Claude Code worker and the local backend: `factory run` takes one task through
-  build, checks, gates and review on this machine, and stops when it needs you.
+  build, checks, gates and review on this machine, and stops when it needs you;
+- the GitHub backend, built and tested offline: a dispatcher workflow, jobs on
+  GitHub-hosted runners, task records in issues, and a merge check before every merge.
+  [Setup](docs/github-setup.md).
 
-Next: the GitHub backend, for unattended runs.
+Next: the first unattended run on a sandbox repository.
 
 ## How it works
 
@@ -42,6 +45,7 @@ uv run factory doctor path/to/repo    # check the repository is ready
 uv run factory contract issue.md      # check a contract saved from an issue
 uv run factory limits                 # show the limits in effect
 uv run factory run issue.md --repo path/to/repo   # run one task until it needs you
+uv run factory init --github path/to/repo         # add the GitHub backend's workflows
 ```
 
 `factory run` uses the Claude Code CLI you're signed in to. `FACTORY_MODEL_AUTH` picks how

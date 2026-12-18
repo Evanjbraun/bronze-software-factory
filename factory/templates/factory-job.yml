@@ -1,0 +1,144 @@
+# Bronze Software Factory: one job the dispatcher started. A builder or reviewer run, the
+# gates and checks for a commit (evidence), or a merge check.
+#
+# `work` runs code a model wrote, so it never holds the factory's write token. It gets read
+# access and, for agent runs only, the model credential. `publish` runs on a fresh runner
+# with the write token: it pushes the builder's commits and posts the result.
+#
+# Repository variables: FACTORY_APP_CLIENT_ID, FACTORY_REPO, FACTORY_REF (optional),
+# FACTORY_MODEL_AUTH (subscription or api), FACTORY_CLAUDE_CODE_VERSION (optional).
+# Repository secrets: FACTORY_APP_PRIVATE_KEY, and CLAUDE_CODE_OAUTH_TOKEN (subscription) or
+# ANTHROPIC_API_KEY (api).
+name: factory job
+run-name: factory ${{ inputs.id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: builder, reviewer, evidence or merge-check
+        required: true
+      task:
+        description: The task's issue number
+        required: true
+      id:
+        description: The run or job ID
+        required: true
+      sha:
+        description: The commit to start from or check
+        required: true
+      branch:
+        description: The builder's branch, or the base commit for a merge check
+        required: false
+        default: ""
+      budget_usd:
+        required: false
+        default: "0"
+      timeout_min:
+        required: false
+        default: "90"
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false  # leave no token in .git/config for the agent to find
+      - id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          repositories: ${{ vars.FACTORY_REPO }}
+          permission-contents: read
+          skip-token-revoke: true  # revoked below, before any model-written code runs
+      - uses: astral-sh/setup-uv@v10
+      - name: Install the factory, then revoke the token that fetched it
+        run: |
+          uv tool install "git+https://x-access-token:${GH_TOKEN}@github.com/${FACTORY_REPO}@${FACTORY_REF}"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          gh api -X DELETE /installation/token
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          FACTORY_REPO: ${{ vars.FACTORY_REPO }}
+          FACTORY_REF: ${{ vars.FACTORY_REF || 'main' }}
+      - name: Install Claude Code
+        if: inputs.kind == 'builder' || inputs.kind == 'reviewer'
+        run: npm install -g "@anthropic-ai/claude-code@${VERSION}"
+        env:
+          VERSION: ${{ vars.FACTORY_CLAUDE_CODE_VERSION || 'latest' }}
+      - name: Work
+        # Inputs reach the shell through the environment, never pasted into the script.
+        run: >-
+          factory github work --kind "$KIND" --task "$TASK" --id "$ID" --sha "$SHA"
+          --branch "$BRANCH" --budget-usd "$BUDGET_USD" --timeout-min "$TIMEOUT_MIN" --out out
+        env:
+          KIND: ${{ inputs.kind }}
+          TASK: ${{ inputs.task }}
+          ID: ${{ inputs.id }}
+          SHA: ${{ inputs.sha }}
+          BRANCH: ${{ inputs.branch }}
+          BUDGET_USD: ${{ inputs.budget_usd }}
+          TIMEOUT_MIN: ${{ inputs.timeout_min }}
+          GH_TOKEN: ${{ github.token }}
+          FACTORY_BOT: ${{ steps.token.outputs.app-slug }}[bot]
+          FACTORY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FACTORY_MODEL_AUTH: ${{ vars.FACTORY_MODEL_AUTH }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ (inputs.kind == 'builder' || inputs.kind == 'reviewer') && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          ANTHROPIC_API_KEY: ${{ (inputs.kind == 'builder' || inputs.kind == 'reviewer') && secrets.ANTHROPIC_API_KEY || '' }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result
+          path: out/
+          if-no-files-found: ignore
+
+  publish:
+    needs: work
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          repositories: ${{ github.repository }},${{ vars.FACTORY_REPO }}
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ steps.token.outputs.token }}
+      - uses: astral-sh/setup-uv@v10
+      - name: Install the factory
+        run: |
+          uv tool install "git+https://x-access-token:${GH_TOKEN}@github.com/${FACTORY_REPO}@${FACTORY_REF}"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          FACTORY_REPO: ${{ vars.FACTORY_REPO }}
+          FACTORY_REF: ${{ vars.FACTORY_REF || 'main' }}
+      - uses: actions/download-artifact@v8
+        continue-on-error: true  # a job that died early left nothing
+        with:
+          name: result
+          path: out
+      - name: Publish
+        run: >-
+          factory github publish --kind "$KIND" --task "$TASK" --id "$ID" --branch "$BRANCH"
+          --out out
+        env:
+          KIND: ${{ inputs.kind }}
+          TASK: ${{ inputs.task }}
+          ID: ${{ inputs.id }}
+          BRANCH: ${{ inputs.branch }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          FACTORY_BOT: ${{ steps.token.outputs.app-slug }}[bot]
+          FACTORY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
