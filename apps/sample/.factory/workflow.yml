@@ -1,0 +1,6 @@
+# Bronze Software Factory workflow for the sample repository.
+harness: claude-code
+model: ""
+setup: []
+checks: [python -m unittest]
+builder_commands: [python -m unittest]

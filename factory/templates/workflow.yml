@@ -1,0 +1,18 @@
+# Bronze Software Factory workflow: how to prepare, check and work in a fresh checkout.
+# Commands run from the repository root.
+
+harness: claude-code
+
+# Empty uses the harness's default model.
+model: ""
+
+# Run in every fresh checkout, before the agent works or the checks run. Example: uv sync
+setup: []
+
+# The repository's own checks. Each task's acceptance checks run as well.
+# Example: uv run pytest
+checks: []
+
+# Command prefixes the builder may run without asking. Everything else is denied.
+# Example: uv run pytest
+builder_commands: []

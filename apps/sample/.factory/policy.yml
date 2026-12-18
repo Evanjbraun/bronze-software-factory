@@ -1,0 +1,84 @@
+# Bronze Software Factory policy. Limits such as spend caps and the open-PR cap come from
+# FACTORY_* environment variables, not this file. Globs: * and ? stay within a folder,
+# ** crosses folders.
+
+# Changing these makes CI results untrusted, so the task goes to a maintainer. A task's
+# contract can allow one with a "path: <glob>" line under Access; the change is then
+# flagged in the review packet.
+protected_paths:
+  - ".github/**"
+  - ".factory/**"
+  - ".gitlab-ci.yml"
+  - ".pre-commit-config.yaml"
+  - "CODEOWNERS"
+  - "**/CODEOWNERS"
+  - "**/.eslintrc*"
+  - "**/eslint.config.*"
+  - "**/.prettierrc*"
+  - "**/ruff.toml"
+  - "**/.ruff.toml"
+  - "**/pytest.ini"
+  - "**/setup.cfg"
+  - "**/tox.ini"
+  - "**/.coveragerc"
+  - "**/codecov.yml"
+  - "**/jest.config.*"
+  - "**/vitest.config.*"
+
+# Changes here are flagged for the maintainer's approval.
+dependency_files:
+  - "**/package.json"
+  - "**/package-lock.json"
+  - "**/pnpm-lock.yaml"
+  - "**/yarn.lock"
+  - "**/pyproject.toml"
+  - "**/uv.lock"
+  - "**/poetry.lock"
+  - "**/requirements*.txt"
+  - "**/Pipfile"
+  - "**/Pipfile.lock"
+  - "**/go.mod"
+  - "**/go.sum"
+  - "**/Cargo.toml"
+  - "**/Cargo.lock"
+  - "**/Gemfile"
+  - "**/Gemfile.lock"
+  - "**/composer.json"
+  - "**/composer.lock"
+  - "**/*.csproj"
+  - "**/packages.lock.json"
+
+# Where tests live, how a test is defined, and how one is skipped (regular expressions).
+test_files:
+  - "**/test_*.py"
+  - "**/*_test.py"
+  - "**/tests/**"
+  - "**/test/**"
+  - "**/__tests__/**"
+  - "**/*.test.*"
+  - "**/*.spec.*"
+  - "**/*_test.go"
+  - "**/*Test.java"
+  - "**/*Tests.cs"
+test_definitions:
+  - '^\s*(async\s+)?def\s+test'
+  - '^\s*func\s+Test'
+  - '^\s*(it|test)(\.only)?\s*\('
+  - '@Test\b'
+  - '\[(Fact|Theory|Test)\]'
+skip_markers:
+  - '@pytest\.mark\.(skip|xfail)'
+  - '\bpytest\.skip\('
+  - '@unittest\.skip'
+  - '\b(it|test|describe)\.skip\('
+  - '\bx(it|test|describe)\('
+  - '\bt\.Skip(Now|f)?\('
+  - '@Disabled\b'
+  - '\[Ignore\]'
+
+# Larger diffs go back to the builder to split up. Dependency files don't count.
+max_diff_lines: 800
+
+# Risk tiers that may run unattended. High-risk work needs acceptance tests you wrote or
+# approved before the build starts.
+unattended_risks: [low, standard]

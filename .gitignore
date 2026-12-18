@@ -1,0 +1,90 @@
+# Local product and business specifications
+specs/
+
+# Local coding-assistant instructions
+/AGENTS.md
+
+# Secrets and local environment configuration
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+.secrets/
+secrets/
+*.pem
+*.key
+credentials.json
+
+# JavaScript / TypeScript dependencies and generated output
+node_modules/
+.pnp.*
+.npm/
+.pnpm-store/
+dist/
+build/
+out/
+.next/
+.nuxt/
+.output/
+.turbo/
+.parcel-cache/
+*.tsbuildinfo
+
+# Python environments, caches, and packaging output
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.ipynb_checkpoints/
+
+# Test, coverage, and evaluation output
+coverage/
+.coverage
+.coverage.*
+htmlcov/
+.nyc_output/
+test-results/
+playwright-report/
+eval-results/
+.hypothesis/
+
+# Logs, runtime data, and local caches
+*.log
+logs/
+.cache/
+.local/
+tmp/
+temp/
+*.pid
+*.pid.lock
+*.sqlite
+*.sqlite3
+*.db
+
+# Local infrastructure state
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+# Editor and operating system files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Dependency lockfiles are intentionally eligible for version control.

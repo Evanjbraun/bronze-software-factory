@@ -1,0 +1,56 @@
+"""The morning report: what needs the maintainer, what's running, and what it cost."""
+
+from collections.abc import Iterable
+from datetime import datetime, timedelta
+
+from factory.dispatch import breaker_open, month_start, spent
+from factory.limits import Limits
+from factory.model import State, Task
+
+SECTIONS = (
+    ("Ready for your approval", (State.AWAITING_APPROVAL,)),
+    ("Needs a decision", (State.NEEDS_DECISION,)),
+    ("Blocked", (State.BLOCKED,)),
+    ("Failed", (State.FAILED,)),
+    ("Running", (State.RUNNING, State.CHECKING, State.REVIEWING, State.MERGING)),
+    ("Queued", (State.READY, State.WAITING)),
+)
+
+
+def render_report(tasks: Iterable[Task], limits: Limits, now: datetime) -> str:
+    tasks = sorted(tasks, key=lambda t: t.id)
+    day = spent(tasks, now - timedelta(days=1))
+    month = spent(tasks, month_start(now))
+    open_prs = sum(1 for t in tasks if t.head_sha and t.state not in (State.DONE, State.CANCELLED))
+    out = [
+        f"# Factory report, {now:%Y-%m-%d %H:%M} UTC",
+        "",
+        f"Spend: ${day:.2f} of ${limits.max_day_usd:.2f} in the last 24 hours, "
+        f"${month:.2f} of ${limits.max_month_usd:.2f} this month. "
+        f"Open PRs: {open_prs} of {limits.max_open_prs}.",
+    ]
+    if breaker_open(tasks, now):
+        out.append(
+            "**Dispatch is paused:** the last runs failed for infrastructure or provider reasons."
+        )
+    if limits.max_workers == 0:
+        out.append("**Dispatch is stopped:** FACTORY_MAX_WORKERS is 0.")
+    for title, states in SECTIONS:
+        lines = [_line(t, now) for t in tasks if t.state in states]
+        if lines:
+            out += ["", f"## {title}", "", *lines]
+    return "\n".join(out) + "\n"
+
+
+def _line(task: Task, now: datetime) -> str:
+    objective = task.contract.objective if task.contract else ""
+    detail = task.reason
+    run = task.active_run
+    if run:
+        detail = f"{run.role} running for {int((now - run.started_at).total_seconds() // 60)} min"
+    elif task.state == State.READY:
+        detail = f"next: {task.next_role}"
+    cost = sum(r.cost_usd for r in task.runs)
+    return f"- Task {task.id}: {objective} ({task.state}, ${cost:.2f})" + (
+        f". {detail}" if detail else ""
+    )

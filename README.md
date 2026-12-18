@@ -1,0 +1,82 @@
+# Bronze Software Factory
+
+Turns approved task contracts into verified, reviewable pull requests while you're away,
+and stops at your approval.
+
+Code controls every handoff; coding agents do the assigned work. A task is done when trusted
+checks prove it, not when an agent says so. New work starts only while the review queue has
+room, so the factory never produces more than you can read.
+
+## Status
+
+Private, in development. Built so far:
+
+- the Durable Orchestrator's rules: a pure transition function, admission control, a
+  circuit breaker and spend caps (`factory/transition.py`, `factory/dispatch.py`);
+- the gates the builder can't edit (`factory/gates.py`);
+- the review packet and the morning report;
+- the repository kit: `factory init` and `factory doctor`;
+- the Claude Code worker and the local backend: `factory run` takes one task through
+  build, checks, gates and review on this machine, and stops when it needs you.
+
+Next: the GitHub backend, for unattended runs.
+
+## How it works
+
+1. You write a task contract as an issue, using the factory's issue form, and add the
+   `factory:ready` label.
+2. A builder session works on its own branch, in an isolated workspace.
+3. The factory moves the task's PR branch to the builder's commit, runs its gates and waits
+   for CI.
+4. A fresh reviewer session reads the contract, the diff and the evidence.
+5. Failed checks or blocking findings go back to the builder, within limits.
+6. A passing change becomes a ready PR with a review packet. You approve the exact commit,
+   and the merge queue merges it.
+
+## Use it
+
+```
+uv sync
+uv run factory init path/to/repo      # add the kit files; never overwrites
+uv run factory doctor path/to/repo    # check the repository is ready
+uv run factory contract issue.md      # check a contract saved from an issue
+uv run factory limits                 # show the limits in effect
+uv run factory run issue.md --repo path/to/repo   # run one task until it needs you
+```
+
+`factory run` uses the Claude Code CLI you're signed in to. `FACTORY_MODEL_AUTH` picks how
+it's paid for: `subscription` (the default) uses your plan, and refuses to run while
+`ANTHROPIC_API_KEY` is set; `api` requires the key. Each run's cost is still reported at API
+rates. Branches `factory/<task>` and `factory-runs/<run>` hold the work; logs and the review
+packet are under `.git/factory/`.
+
+## Limits
+
+Each limit comes from an environment variable, or its default when unset. An invalid value
+stops the factory with an error.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FACTORY_MAX_WORKERS` | 2 | Runs at once. 0 stops dispatch. |
+| `FACTORY_MAX_OPEN_PRS` | 6 | Open factory PRs before new work waits. |
+| `FACTORY_MAX_ATTEMPTS` | 3 | Builder runs per task. |
+| `FACTORY_MAX_REVIEW_REPAIRS` | 1 | Repairs the reviewer may start per task. |
+| `FACTORY_MAX_ATTEMPT_USD` | 10 | Spend cap per run. |
+| `FACTORY_MAX_DAY_USD` | 40 | Spend cap over the last 24 hours. |
+| `FACTORY_MAX_MONTH_USD` | 600 | Spend cap per calendar month. |
+| `FACTORY_ATTEMPT_TIMEOUT_MIN` | 90 | Minutes before a run is stopped. |
+| `FACTORY_PREVIEW_TTL_HOURS` | 24 | Hours a preview environment lives. |
+
+## Develop
+
+```
+uv run pytest
+uv run ruff check .
+uv run ruff format .
+uv run ty check
+FACTORY_LIVE=1 uv run pytest tests/test_live.py   # the sample task with the real Claude Code
+```
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

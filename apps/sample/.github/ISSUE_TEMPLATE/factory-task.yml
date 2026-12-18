@@ -1,0 +1,57 @@
+name: Factory task
+description: Work for the Bronze Software Factory. It starts when a maintainer adds the factory:ready label.
+title: "[factory] "
+labels: ["factory"]
+body:
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective
+      description: The behavior to deliver, in a sentence or two.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: "One per line: what must be true | the test or command that proves it."
+      placeholder: "- Replaying the same webhook leaves one record | pytest tests/test_webhooks.py::test_replay"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Links to the decisions, interfaces and conventions to follow.
+  - type: textarea
+    id: exclusions
+    attributes:
+      label: Exclusions
+      description: What the task must not change or decide.
+  - type: input
+    id: depends_on
+    attributes:
+      label: Depends on
+      description: Tasks that must be merged first, such as "#12, #15".
+  - type: dropdown
+    id: risk
+    attributes:
+      label: Risk
+      description: High covers authentication, payments, data migrations, infrastructure and permissions.
+      options:
+        - standard
+        - low
+        - high
+      default: 0
+    validations:
+      required: true
+  - type: textarea
+    id: access
+    attributes:
+      label: Access
+      description: "Extra access, one per line. To allow a protected path: path: .github/workflows/ci.yml"
+  - type: input
+    id: budget
+    attributes:
+      label: Budget (USD)
+      description: Spend cap per attempt. Leave empty for the default.
