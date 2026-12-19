@@ -119,8 +119,13 @@ def load_policy(path: Path) -> Policy:
 
 
 def load_settings[R: Record](path: Path, kind: type[R]) -> R:
+    return parse_settings(path.read_text(encoding="utf-8"), kind, str(path))
+
+
+def parse_settings[R: Record](text: str, kind: type[R], source: str) -> R:
+    path = source
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(text) or {}
     except yaml.YAMLError as e:
         raise ValueError(f"{path} isn't valid YAML: {e}") from e
     if not isinstance(data, dict):

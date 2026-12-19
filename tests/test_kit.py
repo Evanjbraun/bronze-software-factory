@@ -95,10 +95,3 @@ def test_cli_checks_a_contract(tmp_path):
     assert main(["contract", str(issue), "--policy", str(tmp_path / "none.yml")]) == 0
     issue.write_text("### Objective\n\nX\n")
     assert main(["contract", str(issue)]) == 1
-
-
-def test_init_adds_the_github_workflows_only_when_asked(tmp_path):
-    assert not any("workflows" in path for path, _ in kit.init(tmp_path))
-    written = dict(kit.init(tmp_path, github=True))
-    assert written[".github/workflows/factory-dispatch.yml"] is True
-    assert written[".github/workflows/factory-job.yml"] is True

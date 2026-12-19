@@ -3,6 +3,7 @@
 Pure and deterministic, so every backend runs the same rules and tests need no cloud.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -49,6 +50,10 @@ class Context:
     limits: Limits
     merged: frozenset[str] = frozenset()  # tasks whose changes are on the default branch
     unattended_risks: frozenset[str] = field(default_factory=lambda: frozenset({"low", "standard"}))
+    task_risks: Mapping[str, frozenset[str]] = field(default_factory=dict)  # per-repo policies
+
+    def risks_for(self, task: str) -> frozenset[str]:
+        return self.task_risks.get(task, self.unattended_risks)
 
 
 def transition(task: Task, event: Event, ctx: Context) -> Result:
@@ -114,7 +119,7 @@ def _approve(task: Task, e: ContractApproved, ctx: Context) -> Result:
         review_repairs=0,
         reason="",
     )
-    problems = readiness_problems(e.contract, ctx.unattended_risks)
+    problems = readiness_problems(e.contract, ctx.risks_for(task.id))
     if problems:
         return _stop(task, State.NEEDS_DECISION, "; ".join(problems))
     return _ready_or_waiting(task, e.contract, ctx), []

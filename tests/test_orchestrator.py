@@ -1,0 +1,355 @@
+"""The Durable Orchestrator with in-memory ports: a submission in, jobs and a pull request out."""
+
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+from fake_github import FakeGitHub
+from helpers import NOW, contract
+
+from factory.jobs import Job, JobResult, MergeCheck
+from factory.limits import Limits
+from factory.model import (
+    Checks,
+    ChecksFinished,
+    GateResult,
+    GatesFinished,
+    Outcome,
+    RunFinished,
+    State,
+    Task,
+)
+from factory.orchestrator import Conflict, Orchestrator, Submission, TaskRecord
+from factory.policy import Policy
+
+REPO = "evan/app"
+
+
+@dataclass
+class FakeStore:
+    records: dict[str, TaskRecord] = field(default_factory=dict)
+
+    def active(self) -> dict[str, TaskRecord]:
+        finished = {State.DONE, State.CANCELLED}
+        return {n: r for n, r in self.records.items() if r.task.state not in finished}
+
+    def get(self, task: str) -> TaskRecord | None:
+        return self.records.get(task)
+
+    def done(self, tasks: set[str]) -> set[str]:
+        return {t for t in tasks if t in self.records and self.records[t].task.state == "done"}
+
+    def save(self, record: TaskRecord, expected: int | None) -> None:
+        stored = self.records.get(record.task.id)
+        if (stored.revision if stored else None) != expected:
+            raise Conflict(record.task.id)
+        self.records[record.task.id] = record
+
+
+@dataclass
+class FakeRunner:
+    launched: list[Job] = field(default_factory=list)
+    cancelled: list[str] = field(default_factory=list)
+    results: dict[str, JobResult] = field(default_factory=dict)
+
+    def launch(self, job: Job, task: Task) -> None:
+        self.launched.append(job)
+
+    def cancel(self, job: Job) -> None:
+        self.cancelled.append(job.id)
+
+    def result(self, job: Job) -> JobResult | None:
+        return self.results.get(job.id)
+
+
+class World:
+    def __init__(self, **limits):
+        self.gh, self.store, self.runner, self.now = FakeGitHub(), FakeStore(), FakeRunner(), NOW
+        self.reports: list[str] = []
+        self.orchestrator = Orchestrator(
+            self.store,
+            self.runner,
+            lambda repo: self.gh,
+            lambda repo: Policy(),
+            Limits(**limits),
+            lambda: self.now,
+            self.reports.append,
+            say=lambda _: None,
+        )
+
+    def run(self, *submissions: Submission):
+        return self.orchestrator.run(list(submissions))
+
+    def submit(self, sid: str = "s1", **changes) -> str:
+        self.run(Submission(id=sid, repo=REPO, contract=contract(**changes), source="cli"))
+        return sid
+
+    def jobs(self, kind: str) -> list[Job]:
+        return [j for j in self.runner.launched if j.kind == kind]
+
+    def record(self, task: str = "s1") -> TaskRecord:
+        return self.store.records[task]
+
+    def finish(self, job: Job, *events, **fields) -> None:
+        self.runner.results[job.id] = JobResult(job=job.id, events=events, **fields)
+
+    def build(self, sha: str = "c1") -> None:
+        builder = self.jobs("builder")[-1]
+        done = RunFinished(
+            id=f"done:{builder.run}",
+            task=builder.task,
+            run=builder.run,
+            outcome=Outcome.SUCCEEDED,
+            head_sha=sha,
+            cost_usd=0.5,
+        )
+        self.finish(builder, done, bundle=True)
+        self.run()
+        publish = self.jobs("publish")[-1]
+        self.gh.branches[builder.branch] = sha
+        self.finish(publish, done)
+        self.run()
+
+    def evidence(self, sha: str = "c1", failing: tuple[str, ...] = ()) -> None:
+        job = next(j for j in reversed(self.jobs("evidence")) if j.sha == sha)
+        gates = GatesFinished(
+            id=f"gates:{sha}",
+            task=job.task,
+            sha=sha,
+            results=(GateResult(name="protected_paths", status="pass"),),
+        )
+        checks = ChecksFinished(
+            id=f"checks:{sha}", task=job.task, sha=sha, checks=Checks(failing=failing)
+        )
+        self.finish(job, gates, checks)
+        self.run()
+
+    def review(self) -> None:
+        job = self.jobs("reviewer")[-1]
+        done = RunFinished(
+            id=f"done:{job.run}", task=job.task, run=job.run, outcome=Outcome.SUCCEEDED
+        )
+        self.finish(job, done)
+        self.run()
+
+    def to_approval(self) -> None:
+        self.submit()
+        self.build()
+        self.evidence()
+        self.review()
+
+
+def test_a_submission_starts_a_builder_on_the_default_branch():
+    w = World()
+    w.submit()
+    [job] = w.jobs("builder")
+    assert (job.task, job.repo, job.sha, job.branch) == (
+        "s1",
+        REPO,
+        "m1",
+        f"factory-runs/{job.run}",
+    )
+    record = w.record()
+    assert record.task.state == State.RUNNING and record.source == "cli"
+    assert record.revision == 1 and job.id in record.jobs
+    assert w.reports and "Factory report" in w.reports[-1]
+
+
+def test_a_repository_without_factory_settings_is_refused():
+    w = World()
+    del w.gh.files[(".factory/workflow.yml", "m1")]
+    w.submit()
+    assert w.runner.launched == [] and w.store.records == {}
+
+
+def test_a_redelivered_submission_starts_nothing_new():
+    w = World()
+    sid = w.submit()
+    w.run(Submission(id=sid, repo=REPO, contract=contract()))
+    assert len(w.jobs("builder")) == 1
+
+
+def test_a_build_is_published_before_the_task_sees_it():
+    w = World()
+    w.submit()
+    builder = w.jobs("builder")[0]
+    done = RunFinished(
+        id=f"done:{builder.run}",
+        task="s1",
+        run=builder.run,
+        outcome=Outcome.SUCCEEDED,
+        head_sha="c1",
+    )
+    w.finish(builder, done, bundle=True)
+    w.run()
+    [publish] = w.jobs("publish")
+    assert (publish.run, publish.branch) == (builder.run, builder.branch)
+    assert w.record().task.state == State.RUNNING  # nothing published yet
+
+    w.gh.branches[builder.branch] = "c1"
+    w.finish(publish, done)
+    w.run()
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None and pr.draft and pr.head_sha == "c1"
+    assert [j.sha for j in w.jobs("evidence")] == ["c1"]
+    assert w.record().task.state == State.CHECKING
+
+
+def test_a_clean_review_marks_the_pull_request_ready_with_the_packet():
+    w = World()
+    w.to_approval()
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None and not pr.draft
+    assert "Add a health endpoint" in w.gh.bodies[pr.number]
+    assert "Requested from cli." in w.gh.bodies[pr.number]
+    assert w.record().task.state == State.AWAITING_APPROVAL
+
+
+def test_approval_runs_a_merge_check_then_merges():
+    w = World()
+    w.to_approval()
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None
+    w.gh.review(pr.number, "APPROVED", "c1")
+    w.run()
+    [check] = w.jobs("merge-check")
+    assert (check.sha, check.base) == ("c1", "m1") and w.gh.merges == []
+
+    w.finish(check, merge_check=MergeCheck(sha="c1", base="m1", failing=()))
+    w.run()
+    assert w.gh.merges == [(pr.number, "c1")]
+    assert w.record().task.state == State.DONE
+
+
+def test_a_merge_check_against_an_old_base_runs_again():
+    w = World()
+    w.to_approval()
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None
+    w.gh.review(pr.number, "APPROVED", "c1")
+    w.run()
+    w.gh.branches["main"] = "m2"
+    w.finish(w.jobs("merge-check")[0], merge_check=MergeCheck(sha="c1", base="m1", failing=()))
+    w.run()
+    assert w.gh.merges == [] and [j.base for j in w.jobs("merge-check")] == ["m1", "m2"]
+
+
+def test_a_failed_merge_check_sends_the_work_back():
+    w = World()
+    w.to_approval()
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None
+    w.gh.review(pr.number, "APPROVED", "c1")
+    w.run()
+    failing = MergeCheck(sha="c1", base="m1", failing=("merge conflict",))
+    w.finish(w.jobs("merge-check")[0], merge_check=failing)
+    w.run()
+    assert len(w.jobs("builder")) == 2
+    assert "merge conflict" in w.record().task.repair_notes[0]
+
+
+def test_reviews_only_count_from_people_with_write_access():
+    w = World()
+    w.to_approval()
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None
+    w.gh.review(pr.number, "APPROVED", "c1", author="drive-by")
+    w.run()
+    assert w.jobs("merge-check") == []
+
+
+def test_a_job_that_dies_is_an_infrastructure_failure_for_its_run():
+    w = World()
+    w.submit()
+    builder = w.jobs("builder")[0]
+    w.runner.results[builder.id] = JobResult(job=builder.id, died="OutOfMemoryError")
+    w.run()
+    run = w.record().task.runs[0]
+    assert (run.outcome, run.summary) == (Outcome.INFRA, "OutOfMemoryError")
+    assert len(w.jobs("builder")) == 2  # retried
+
+
+def test_evidence_jobs_that_keep_dying_become_a_failure_the_task_can_act_on():
+    w = World()
+    w.submit()
+    w.build()
+    for _ in range(3):
+        job = w.jobs("evidence")[-1]
+        w.runner.results[job.id] = JobResult(job=job.id, died="image pull failed")
+        w.run()
+        del w.runner.results[job.id]
+    assert "the checks job failed 3 times" in w.record().task.repair_notes[0]
+
+
+def test_closing_the_pull_request_cancels_the_task_and_its_jobs():
+    w = World()
+    w.submit()
+    w.build()
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None
+    w.gh.close_pull(pr.number)
+    w.run()
+    assert w.record().task.state == State.CANCELLED
+    assert w.runner.cancelled == [w.jobs("evidence")[0].id] and w.record().jobs == {}
+
+
+def test_submitting_a_stopped_task_again_restarts_it():
+    w = World()
+    w.submit()
+    builder = w.jobs("builder")[0]
+    unclear = RunFinished(
+        id=f"done:{builder.run}",
+        task="s1",
+        run=builder.run,
+        outcome=Outcome.UNCLEAR,
+        summary="Which endpoint?",
+    )
+    w.finish(builder, unclear)
+    w.run()
+    assert w.record().task.state == State.NEEDS_DECISION
+    w.run(Submission(id="s2", task="s1", repo=REPO, contract=contract()))
+    assert w.record().task.state == State.RUNNING and len(w.jobs("builder")) == 2
+
+
+def test_a_task_id_belongs_to_one_repository():
+    w = World()
+    w.submit()
+    w.run(Submission(id="s9", task="s1", repo="evan/other", contract=contract()))
+    assert len(w.jobs("builder")) == 1
+
+
+def test_each_repository_s_policy_decides_its_risk_tiers():
+    w = World()
+    w.submit(risk="high")
+    assert w.record().task.state == State.NEEDS_DECISION
+    w.orchestrator.policy = lambda repo: Policy(unattended_risks=("low", "standard", "high"))
+    w.submit(sid="s2", risk="high")
+    assert w.record("s2").task.state == State.RUNNING
+
+
+def test_a_quiet_run_saves_and_starts_nothing():
+    w = World()
+    w.submit()
+    before = (list(w.runner.launched), w.record().revision)
+    w.run()
+    assert (w.runner.launched, w.record().revision) == before
+
+
+def test_a_stale_save_is_refused():
+    store = FakeStore()
+    record = TaskRecord(task=Task(id="t"), repo=REPO, revision=1)
+    store.save(record, None)
+    try:
+        store.save(record.model_copy(update={"revision": 2}), 0)
+    except Conflict:
+        return
+    raise AssertionError("expected a conflict")
+
+
+def test_timed_out_runs_are_cancelled_on_the_runner():
+    w = World(attempt_timeout_min=30)
+    w.submit()
+    first = w.jobs("builder")[0]
+    w.now += timedelta(minutes=31)
+    w.run()
+    assert w.runner.cancelled == [first.id]
+    assert len(w.jobs("builder")) == 2

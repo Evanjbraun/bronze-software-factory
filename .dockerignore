@@ -1,0 +1,12 @@
+.git
+.venv
+.hypothesis
+.pytest_cache
+.ruff_cache
+**/__pycache__
+specs
+tests
+apps
+docs
+dist
+deploy/aws/.terraform

@@ -18,23 +18,23 @@ Private, in development. Built so far:
 - the repository kit: `factory init` and `factory doctor`;
 - the Claude Code worker and the local backend: `factory run` takes one task through
   build, checks, gates and review on this machine, and stops when it needs you;
-- the GitHub backend, built and tested offline: a dispatcher workflow, jobs on
-  GitHub-hosted runners, task records in issues, and a merge check before every merge.
-  [Setup](docs/github-setup.md).
+- the AWS backend, built and tested offline: a Lambda dispatcher, jobs on ECS Fargate,
+  task records in DynamoDB, an SQS ingest path any task source can feed, and a Terraform
+  module. GitHub is only the code host. [Setup](docs/aws-setup.md).
 
-Next: the first unattended run on a sandbox repository.
+Next: the first deployment and an unattended run on a sandbox repository.
 
 ## How it works
 
-1. You write a task contract as an issue, using the factory's issue form, and add the
-   `factory:ready` label.
-2. A builder session works on its own branch, in an isolated workspace.
-3. The factory moves the task's PR branch to the builder's commit, runs its gates and waits
-   for CI.
-4. A fresh reviewer session reads the contract, the diff and the evidence.
+1. A source submits a task contract to the factory's queue: today the `factory aws submit`
+   command, later ticket systems or chat.
+2. A builder works in a fresh container on its own branch.
+3. The factory publishes the result to a draft pull request, then runs its gates and the
+   checks in another container.
+4. A fresh reviewer reads the contract, the diff and the evidence.
 5. Failed checks or blocking findings go back to the builder, within limits.
-6. A passing change becomes a ready PR with a review packet. You approve the exact commit,
-   and the merge queue merges it.
+6. A passing change becomes a ready pull request with a review packet. You approve the exact
+   commit, and the factory merges it after checking it against the current default branch.
 
 ## Use it
 
@@ -45,7 +45,7 @@ uv run factory doctor path/to/repo    # check the repository is ready
 uv run factory contract issue.md      # check a contract saved from an issue
 uv run factory limits                 # show the limits in effect
 uv run factory run issue.md --repo path/to/repo   # run one task until it needs you
-uv run factory init --github path/to/repo         # add the GitHub backend's workflows
+uv run factory aws submit issue.md --repo owner/name   # send a task to the AWS factory
 ```
 
 `factory run` uses the Claude Code CLI you're signed in to. `FACTORY_MODEL_AUTH` picks how
