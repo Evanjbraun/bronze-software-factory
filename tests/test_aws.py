@@ -55,7 +55,7 @@ def bucket() -> Any:
 
 
 def record(task: str = "t1", state: State = State.RUNNING, revision: int = 1) -> TaskRecord:
-    return TaskRecord(task=Task(id=task, state=state), repo="evan/app", revision=revision)
+    return TaskRecord(task=Task(id=task, state=state), repo="acme/app", revision=revision)
 
 
 def test_the_store_saves_only_over_the_revision_it_read():
@@ -124,7 +124,7 @@ def job(kind: str = "builder", **fields: Any) -> Job:
         "run": "t1-builder-1",
         "branch": "factory-runs/t1-builder-1",
         "task": "t1",
-        "repo": "evan/app",
+        "repo": "acme/app",
         "sha": "abc",
         "launched_at": NOW,
     }
@@ -229,7 +229,7 @@ def mirror(tmp_path: Path) -> tuple[Path, Task]:
 
 
 def test_the_handler_takes_submissions_and_rejects_malformed_messages():
-    good = Submission(id="s1", repo="evan/app", contract=contract())
+    good = Submission(id="s1", repo="acme/app", contract=contract())
     event = {
         "Records": [
             {"eventSource": "aws:sqs", "messageId": "m1", "body": good.model_dump_json()},
@@ -246,7 +246,9 @@ def test_submit_sends_a_ready_contract_to_the_queue(tmp_path):
     queue = sqs.create_queue(QueueName="inbox")["QueueUrl"]
     issue = tmp_path / "issue.md"
     issue.write_text("### Objective\n\nX\n\n### Acceptance criteria\n\n- works | pytest\n")
-    submission = from_file(issue, "evan/app", requested_by="arn:aws:iam::1:user/evan")
+    submission = from_file(
+        issue, "acme/app", requested_by="arn:aws:iam::123456789012:user/maintainer"
+    )
     send(sqs, queue, submission)
     [message] = sqs.receive_message(QueueUrl=queue)["Messages"]
     assert Submission.model_validate_json(message["Body"]) == submission
@@ -257,7 +259,7 @@ def test_submit_refuses_a_contract_that_isn_t_ready(tmp_path):
     issue = tmp_path / "issue.md"
     issue.write_text("### Objective\n\nX\n")
     with pytest.raises(ValueError, match="no acceptance criteria"):
-        from_file(issue, "evan/app")
+        from_file(issue, "acme/app")
     sample = sample_repo(tmp_path)
     with pytest.raises(ValueError, match="owner/name"):
         from_file(sample / "issues/slugify.md", "app")

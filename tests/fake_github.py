@@ -8,7 +8,7 @@ from factory.github.client import GitHubError, PullRequest, Review
 
 @dataclass
 class FakeGitHub:
-    writers: set[str] = field(default_factory=lambda: {"evan"})
+    writers: set[str] = field(default_factory=lambda: {"maintainer"})
     default_branch: str = "main"
     branches: dict[str, str] = field(default_factory=lambda: {"main": "m1"})
     files: dict[tuple[str, str], str] = field(default_factory=dict)  # (path, ref) -> text
@@ -73,7 +73,7 @@ class FakeGitHub:
 
     # People.
 
-    def review(self, number: int, state: str, sha: str, author: str = "evan", body: str = ""):
+    def review(self, number: int, state: str, sha: str, author: str = "maintainer", body: str = ""):
         review = Review(next(self.ids), state, sha, author, body)
         self.review_list.setdefault(number, []).append(review)
 

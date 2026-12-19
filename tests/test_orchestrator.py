@@ -21,7 +21,7 @@ from factory.model import (
 from factory.orchestrator import Conflict, Orchestrator, Submission, TaskRecord
 from factory.policy import Policy
 
-REPO = "evan/app"
+REPO = "acme/app"
 
 
 @dataclass
@@ -313,7 +313,7 @@ def test_submitting_a_stopped_task_again_restarts_it():
 def test_a_task_id_belongs_to_one_repository():
     w = World()
     w.submit()
-    w.run(Submission(id="s9", task="s1", repo="evan/other", contract=contract()))
+    w.run(Submission(id="s9", task="s1", repo="acme/other", contract=contract()))
     assert len(w.jobs("builder")) == 1
 
 

@@ -11,7 +11,7 @@ from factory.contract import parse_issue
 from factory.jobs import Job, JobResult, publish, work
 from factory.model import ChecksFinished, GatesFinished, Outcome, RunFinished, State, Task
 
-REPO = "evan/sample"
+REPO = "acme/sample"
 NOW = datetime(2027, 1, 4, 22, 0, tzinfo=UTC)
 
 
