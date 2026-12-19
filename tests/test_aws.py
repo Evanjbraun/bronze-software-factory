@@ -145,7 +145,7 @@ def test_a_launch_writes_the_inputs_to_a_sealed_folder_and_starts_the_right_defi
     assert started["taskDefinition"] == "arn:agent"
     assert started["networkConfiguration"]["awsvpcConfiguration"]["assignPublicIp"] == "ENABLED"
     assert env["FACTORY_PREFIX"] == r.prefix("t1-builder-1") != "jobs/t1-builder-1"
-    assert env["FACTORY_CLONE_URL"] == "https://x-access-token:test-read-token@github.com/evan/app.git"
+    assert env["FACTORY_CLONE_TOKEN"] == "test-read-token" and "FACTORY_CLONE_URL" not in env
     stored = s3.get_object(Bucket=BUCKET, Key=f"{env['FACTORY_PREFIX']}/job.json")["Body"].read()
     assert Job.model_validate_json(stored) == job()
 
@@ -157,7 +157,7 @@ def test_publish_jobs_get_the_builder_s_folder_and_no_clone_token():
     env = environment(ecs.started[0])
     assert ecs.started[0]["taskDefinition"] == "arn:publish"
     assert env["FACTORY_BUILT_PREFIX"] == r.prefix("t1-builder-1")
-    assert "FACTORY_CLONE_URL" not in env
+    assert "FACTORY_CLONE_TOKEN" not in env
 
 
 def test_a_result_is_read_once_written_and_a_silent_stop_is_a_death():

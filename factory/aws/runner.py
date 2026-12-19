@@ -52,8 +52,7 @@ class EcsRunner:
             env["FACTORY_BUILT_PREFIX"] = self.prefix(job.run)  # the builder's job is its run
             definition = self.definitions["publish"]
         else:
-            token = self.read_token(job.repo)
-            env["FACTORY_CLONE_URL"] = f"https://x-access-token:{token}@github.com/{job.repo}.git"
+            env["FACTORY_CLONE_TOKEN"] = self.read_token(job.repo)  # revoked right after cloning
             definition = self.definitions["agent" if job.kind in AGENT_KINDS else "check"]
         started = self.ecs.run_task(
             cluster=self.cluster,

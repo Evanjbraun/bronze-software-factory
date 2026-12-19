@@ -11,11 +11,19 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from factory import git
 from factory.github.client import API, GitHubApp, GitHubError, request
 from factory.harness import ClaudeCode
 from factory.jobs import AGENT_KINDS, Job, JobResult, publish, work
 from factory.model import Task
 from factory.workflow import load_workflow
+
+# git asks this helper for credentials and it answers from the environment, so a token never
+# appears in a URL, on a command line, or in git's config.
+HELPER = (
+    '!f() { test "$1" = get && '
+    'printf "username=x-access-token\\npassword=%s\\n" "$FACTORY_GIT_TOKEN"; }; f'
+)
 
 
 def run_container(env: Mapping[str, str], s3: Any, workdir: Path) -> JobResult:
@@ -30,13 +38,16 @@ def run_container(env: Mapping[str, str], s3: Any, workdir: Path) -> JobResult:
         bundle = out / "run.bundle"
         s3.download_file(bucket, f"{built_prefix}/run.bundle", str(bundle))
         app = GitHubApp(env["GITHUB_APP_CLIENT_ID"], env["GITHUB_APP_PRIVATE_KEY"])
-        token = app.token(job.repo, {"contents": "write"})
-        _clone(f"https://x-access-token:{token}@github.com/{job.repo}.git", repo)
+        os.environ["FACTORY_GIT_TOKEN"] = app.token(job.repo, {"contents": "write"})
+        _clone(_origin(env, job.repo), repo)
+        git.git(repo, "config", "--local", "--add", "credential.helper", "")  # for the push
+        git.git(repo, "config", "--local", "--add", "credential.helper", HELPER)
         result = publish(job, built, repo, bundle)
     else:
-        clone_url = env["FACTORY_CLONE_URL"]
-        _clone(clone_url, repo)
-        _forget(clone_url, repo, job.repo)
+        token = env.get("FACTORY_CLONE_TOKEN", "")
+        os.environ["FACTORY_GIT_TOKEN"] = token
+        _clone(_origin(env, job.repo), repo)
+        _forget(token)
         harness = None
         if job.kind in AGENT_KINDS:
             model = load_workflow(repo / ".factory/workflow.yml").model
@@ -50,27 +61,38 @@ def run_container(env: Mapping[str, str], s3: Any, workdir: Path) -> JobResult:
     return result
 
 
+def _origin(env: Mapping[str, str], repo: str) -> str:
+    """GitHub, or a credential-free mirror such as a local path in tests."""
+    return env.get("FACTORY_CLONE_URL") or f"https://github.com/{repo}.git"
+
+
 def _clone(url: str, into: Path) -> None:
     done = subprocess.run(
-        ["git", "clone", "--quiet", "--no-single-branch", url, str(into)],
+        [
+            "git",
+            "-c",
+            "credential.helper=",  # ignore other helpers, such as a desktop credential manager
+            "-c",
+            f"credential.helper={HELPER}",
+            "clone",
+            "--quiet",
+            "--no-single-branch",
+            url,
+            str(into),
+        ],
         capture_output=True,
         text=True,
     )
     if done.returncode != 0:
-        safe = done.stderr.replace(url, "<repository>")
-        raise RuntimeError(f"git clone failed: {safe.strip()}")
+        raise RuntimeError(f"git clone of {url} failed: {done.stderr.strip()}")
 
 
-def _forget(clone_url: str, repo: Path, name: str) -> None:
-    """Drop the read token from git's config and the environment, then revoke it."""
-    subprocess.run(
-        ["git", "-C", str(repo), "remote", "set-url", "origin", f"https://github.com/{name}.git"],
-        check=True,
-    )
-    os.environ.pop("FACTORY_CLONE_URL", None)
-    if "x-access-token:" not in clone_url:
-        return  # cloned without a token, as from a local mirror
-    token = clone_url.split("x-access-token:", 1)[1].split("@", 1)[0]
+def _forget(token: str) -> None:
+    """Drop the read token from the environment, then revoke it."""
+    os.environ.pop("FACTORY_GIT_TOKEN", None)
+    os.environ.pop("FACTORY_CLONE_TOKEN", None)
+    if not token:
+        return  # cloned without one, as from a local mirror
     try:
         request(API, token, "DELETE", "installation/token")
     except GitHubError as e:
