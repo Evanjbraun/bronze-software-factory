@@ -1,14 +1,17 @@
 """The `factory` command."""
 
 import argparse
+import getpass
 import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import fields
+from datetime import UTC, datetime
 from pathlib import Path
 
 from factory import kit
 from factory.contract import parse_issue, readiness_problems
+from factory.feed import REPORT, Control, open_storage, read_control, read_status, write_control
 from factory.harness import ClaudeCode
 from factory.limits import Limits, env_name, load_limits
 from factory.local import run_local
@@ -32,6 +35,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("file", help="the task contract, an issue body saved to a file")
     run.add_argument("--repo", default=".")
     run.add_argument("--task", default="local")
+    stop = commands.add_parser("stop", help="start no new agent runs until resumed")
+    stop.add_argument("--reason", default="")
+    resume = commands.add_parser("resume", help="let the factory start agent runs again")
+    status = commands.add_parser("status", help="show whether the factory runs, and its report")
+    for command in (stop, resume, status):
+        command.add_argument("--feed", default="", help="s3://bucket or a folder; FACTORY_FEED")
     _aws_parser(commands)
     args = parser.parse_args(argv)
     try:
@@ -46,6 +55,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _limits()
             case "run":
                 return _run(Path(args.file), Path(args.repo), args.task)
+            case "stop" | "resume":
+                return _control(args, os.environ)
+            case "status":
+                return _status(args.feed or os.environ.get("FACTORY_FEED", ""))
             case _:
                 return _contract(Path(args.file), Path(args.policy))
     except ValueError as e:
@@ -92,6 +105,50 @@ def _run(path: Path, repo: Path, task_id: str) -> int:
     cost = sum(r.cost_usd for r in task.runs)
     print(f"task {task.id}: {task.state}, {len(task.runs)} run(s), ${cost:.2f} at API rates")
     return 0 if task.state == State.AWAITING_APPROVAL else 1
+
+
+def _control(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    url = args.feed or env.get("FACTORY_FEED", "")
+    feed = open_storage(url)
+    stop = args.command == "stop"
+    control = Control(
+        stopped=stop,
+        by=_who(url),
+        at=datetime.now(UTC),
+        reason=args.reason if stop else "",
+    )
+    write_control(feed, control)
+    if stop:
+        print("Stopped: no agent run starts from the dispatcher's next run on.")
+        print("Runs already going finish within their budget and timeout.")
+    else:
+        print("Resumed: the dispatcher starts agent runs again on its next run.")
+    return 0
+
+
+def _status(url: str) -> int:
+    feed = open_storage(url)
+    control = read_control(feed)
+    if control.stopped:
+        print(f"Stopped by {control.by} at {control.at:%Y-%m-%d %H:%M} UTC. {control.reason}")
+    else:
+        print("Running.")
+    status = read_status(feed)
+    if status is None:
+        print("The dispatcher hasn't published a status yet.")
+        return 0
+    age = int((datetime.now(UTC) - status.at).total_seconds() // 60)
+    print(f"Last dispatcher run: {status.at:%Y-%m-%d %H:%M} UTC, {age} min ago.\n")
+    print((feed.read(REPORT) or b"").decode())
+    return 0
+
+
+def _who(url: str) -> str:
+    if url.startswith("s3://"):
+        import boto3  # the aws extra
+
+        return boto3.client("sts").get_caller_identity()["Arn"]
+    return getpass.getuser()
 
 
 def _aws_parser(commands: argparse._SubParsersAction) -> None:

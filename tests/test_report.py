@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from helpers import NOW, contract
 
+from factory.feed import Control
 from factory.limits import Limits
 from factory.model import Checks, Finding, GateResult, Outcome, Role, Run, State, Task
 from factory.packet import render_packet
@@ -61,3 +62,9 @@ def test_the_report_groups_tasks_and_shows_spend_against_caps():
     )
     assert "builder running for 120 min" in report
     assert "## Ready for your approval" in report and "Task 4" not in report
+
+
+def test_the_report_says_who_stopped_the_factory_and_why():
+    control = Control(stopped=True, by="maintainer", at=NOW, reason="reviewing costs")
+    report = render_report([], Limits(), NOW, control)
+    assert "**Stopped** by maintainer at 2027-01-04 22:00 UTC: reviewing costs." in report

@@ -3,7 +3,8 @@
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 
-from factory.dispatch import breaker_open, month_start, spent
+from factory.dispatch import breaker_open, month_start, open_prs, spent
+from factory.feed import Control
 from factory.limits import Limits
 from factory.model import State, Task
 
@@ -17,18 +18,24 @@ SECTIONS = (
 )
 
 
-def render_report(tasks: Iterable[Task], limits: Limits, now: datetime) -> str:
+def render_report(
+    tasks: Iterable[Task], limits: Limits, now: datetime, control: Control | None = None
+) -> str:
     tasks = sorted(tasks, key=lambda t: t.id)
     day = spent(tasks, now - timedelta(days=1))
     month = spent(tasks, month_start(now))
-    open_prs = sum(1 for t in tasks if t.head_sha and t.state not in (State.DONE, State.CANCELLED))
     out = [
         f"# Factory report, {now:%Y-%m-%d %H:%M} UTC",
         "",
         f"Spend: ${day:.2f} of ${limits.max_day_usd:.2f} in the last 24 hours, "
         f"${month:.2f} of ${limits.max_month_usd:.2f} this month. "
-        f"Open PRs: {open_prs} of {limits.max_open_prs}.",
+        f"Open PRs: {open_prs(tasks)} of {limits.max_open_prs}.",
     ]
+    if control and control.stopped:
+        why = f": {control.reason}" if control.reason else ""
+        when = f" at {control.at:%Y-%m-%d %H:%M} UTC" if control.at else ""
+        who = control.by or "someone"
+        out.append(f"**Stopped** by {who}{when}{why}. No agent run starts until resumed.")
     if breaker_open(tasks, now):
         out.append(
             "**Dispatch is paused:** the last runs failed for infrastructure or provider reasons."

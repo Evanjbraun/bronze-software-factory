@@ -4,8 +4,9 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from fake_github import FakeGitHub
-from helpers import NOW, contract
+from helpers import NOW, MemoryStorage, contract
 
+from factory.feed import Control, read_log, read_status, write_control
 from factory.jobs import Job, JobResult, MergeCheck
 from factory.limits import Limits
 from factory.model import (
@@ -64,7 +65,7 @@ class FakeRunner:
 class World:
     def __init__(self, **limits):
         self.gh, self.store, self.runner, self.now = FakeGitHub(), FakeStore(), FakeRunner(), NOW
-        self.reports: list[str] = []
+        self.feed = MemoryStorage()
         self.orchestrator = Orchestrator(
             self.store,
             self.runner,
@@ -72,7 +73,7 @@ class World:
             lambda repo: Policy(),
             Limits(**limits),
             lambda: self.now,
-            self.reports.append,
+            self.feed,
             say=lambda _: None,
         )
 
@@ -151,7 +152,7 @@ def test_a_submission_starts_a_builder_on_the_default_branch():
     record = w.record()
     assert record.task.state == State.RUNNING and record.source == "cli"
     assert record.revision == 1 and job.id in record.jobs
-    assert w.reports and "Factory report" in w.reports[-1]
+    assert b"Factory report" in (w.feed.read("report.md") or b"")
 
 
 def test_a_repository_without_factory_settings_is_refused():
@@ -353,3 +354,54 @@ def test_timed_out_runs_are_cancelled_on_the_runner():
     w.run()
     assert w.runner.cancelled == [first.id]
     assert len(w.jobs("builder")) == 2
+
+
+def test_each_run_publishes_the_status_and_logs_what_changed():
+    w = World()
+    w.submit()
+    status = read_status(w.feed)
+    assert status is not None
+    [shown] = status.tasks
+    assert (shown.task.id, shown.repo, shown.task.state) == ("s1", REPO, State.RUNNING)
+    assert [j.kind for j in shown.jobs] == ["builder"]
+    log = read_log(w.feed)
+    assert [(e.event.kind, e.before, e.after) for e in log] == [
+        ("contract_approved", State.DRAFT, State.READY),
+        ("start", State.READY, State.RUNNING),
+    ]
+    assert log[-1].repo == REPO and [c.kind for c in log[-1].commands] == ["launch_run"]
+    w.run()
+    assert len(w.feed.keys("events/")) == 1  # nothing changed, nothing logged
+
+
+def test_stop_holds_new_agent_runs_until_resumed():
+    w = World()
+    write_control(w.feed, Control(stopped=True, by="maintainer", reason="reviewing costs"))
+    w.submit()
+    assert not w.jobs("builder") and w.record().task.state == State.READY
+    status = read_status(w.feed)
+    assert status is not None and status.control.stopped
+    assert b"**Stopped** by maintainer: reviewing costs." in (w.feed.read("report.md") or b"")
+
+    write_control(w.feed, Control())
+    w.run()
+    assert len(w.jobs("builder")) == 1 and w.record().task.state == State.RUNNING
+
+
+def test_stop_lets_a_finished_build_publish_and_get_its_checks():
+    w = World()
+    w.submit()
+    write_control(w.feed, Control(stopped=True))
+    w.build("c1")
+    assert w.jobs("publish") and w.jobs("evidence")
+
+
+def test_an_unreadable_stop_switch_starts_nothing():
+    w = World()
+    w.feed.write("control.json", b"{broken")
+    try:
+        w.submit()
+    except ValueError:
+        assert not w.runner.launched
+        return
+    raise AssertionError("expected the run to fail")

@@ -19,8 +19,18 @@ output "app_key_secret_arn" {
 }
 
 output "artifacts_bucket" {
-  description = "Job inputs and results, and report.md, the morning report."
+  description = "Job inputs, results and bundles."
   value       = aws_s3_bucket.artifacts.bucket
+}
+
+output "feed" {
+  description = "Set FACTORY_FEED to this for `factory status`, `factory stop` and `factory resume`."
+  value       = "s3://${aws_s3_bucket.feed.bucket}"
+}
+
+output "ui_role_arn" {
+  description = "Assume this role to read the feed and press Stop; it can do nothing else."
+  value       = aws_iam_role.ui.arn
 }
 
 output "dispatcher" {

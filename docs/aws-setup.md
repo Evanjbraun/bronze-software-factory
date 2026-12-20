@@ -11,7 +11,9 @@ Its compute, state and secrets live in your AWS account, deployed with Terraform
 | Jobs | ECS Fargate | Builder, reviewer, checks, merge checks and publishing, each in a fresh container. |
 | Task records | DynamoDB | One item per task, saved only over the revision it read. |
 | Ingest path | SQS | Every task source sends a submission here. Permission to send is the approval. |
-| Artifacts and report | S3 | Job inputs and results under `jobs/`, kept 30 days, and `report.md`. |
+| Artifacts | S3 | Job inputs, results and bundles under `jobs/`, kept 30 days. |
+| Feed | S3 | What the UI and `factory status` read: `status.json`, the event log, `report.md`, and `control.json`, the Stop switch. Transcripts move to Glacier Instant Retrieval after 30 days. |
+| UI role | IAM | Reads the feed and can press Stop, nothing else. |
 | Secrets | Secrets Manager | The Anthropic API key, the GitHub App's private key, and the job seal. |
 | Image | ECR | The job image: the factory, git, Python, Node and Claude Code. |
 | Network | VPC | Public subnets and no NAT gateway. Jobs accept nothing inbound and send only HTTPS. |
@@ -87,5 +89,30 @@ factory aws submit issue.md --repo owner/name
 
 The factory opens a draft pull request, runs its checks and review, and marks the pull
 request ready with a review packet. Approve it on GitHub and the factory merges it, after
-checking it merged into the current default branch. `s3://<artifacts_bucket>/report.md` is
-the morning report, and job logs are in CloudWatch under `/bronze-factory/jobs`.
+checking it merged into the current default branch. Job logs are in CloudWatch under
+`/bronze-factory/jobs`.
+
+## 7. Watch it, and stop it
+
+Every dispatcher run publishes the feed. Read it, and stop the factory, through the UI role:
+it can read the feed and write the Stop switch, nothing else. Add a profile that assumes it
+to `~/.aws/config`, using your usual sign-in as the source:
+
+```
+[profile factory-ui]
+role_arn = <ui_role_arn>
+source_profile = default
+```
+
+Then:
+
+```
+export AWS_PROFILE=factory-ui FACTORY_FEED=<feed>
+factory status                              # running or stopped, and the morning report
+factory stop --reason "reviewing costs"     # no new agent run starts
+factory resume
+```
+
+Stop takes effect at the dispatcher's next run. Agent runs already going finish within their
+budget and timeout; checks, publishing and merges of approved work continue. If the Stop
+switch can't be read, the dispatcher starts nothing.

@@ -101,6 +101,46 @@ resource "aws_s3_bucket_lifecycle_configuration" "artifacts" {
   }
 }
 
+# The feed: what the factory publishes for the UI and `factory stop` (factory/feed.py). Kept
+# apart from job artifacts so the UI's role reaches only this bucket.
+resource "aws_s3_bucket" "feed" {
+  bucket_prefix = "${var.name}-feed-"
+  force_destroy = false # the event log is the factory's history; empty the bucket by hand first
+}
+
+resource "aws_s3_bucket_public_access_block" "feed" {
+  bucket                  = aws_s3_bucket.feed.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "feed" {
+  bucket = aws_s3_bucket.feed.id
+  rule {
+    id     = "archive-transcripts"
+    status = "Enabled"
+    filter {
+      prefix = "transcripts/"
+    }
+    transition {
+      days          = var.archive_after_days
+      storage_class = var.archive_storage_class
+    }
+  }
+  rule {
+    id     = "expire-live-chunks"
+    status = "Enabled"
+    filter {
+      prefix = "live/"
+    }
+    expiration {
+      days = 2
+    }
+  }
+}
+
 resource "aws_sqs_queue" "dead" {
   name                      = "${var.name}-inbox-dead"
   message_retention_seconds = 1209600
@@ -339,7 +379,12 @@ resource "aws_iam_role_policy" "dispatcher" {
         # instead of "not found", and the dispatcher can't tell a running job from an error.
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]
-        Resource = aws_s3_bucket.artifacts.arn
+        Resource = [aws_s3_bucket.artifacts.arn, aws_s3_bucket.feed.arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = "${aws_s3_bucket.feed.arn}/*"
       },
       {
         Effect   = "Allow"
@@ -366,6 +411,44 @@ resource "aws_iam_role_policy" "dispatcher" {
   })
 }
 
+# The UI's identity: it reads the feed and can press Stop, nothing else. People in this
+# account with permission to assume it get credentials that expire within the hour.
+resource "aws_iam_role" "ui" {
+  name = "${var.name}-ui"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "ui" {
+  role = aws_iam_role.ui.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = aws_s3_bucket.feed.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = "${aws_s3_bucket.feed.arn}/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = "${aws_s3_bucket.feed.arn}/control.json"
+      },
+    ]
+  })
+}
+
 resource "aws_lambda_function" "dispatcher" {
   function_name    = "${var.name}-dispatcher"
   role             = aws_iam_role.dispatcher.arn
@@ -381,6 +464,7 @@ resource "aws_lambda_function" "dispatcher" {
     variables = merge({
       FACTORY_TABLE            = aws_dynamodb_table.tasks.name
       FACTORY_BUCKET           = aws_s3_bucket.artifacts.bucket
+      FACTORY_FEED             = "s3://${aws_s3_bucket.feed.bucket}"
       FACTORY_CLUSTER          = aws_ecs_cluster.main.name
       FACTORY_TASK_DEFINITIONS = jsonencode({ for k, d in aws_ecs_task_definition.jobs : k => d.arn })
       FACTORY_SUBNETS          = join(",", aws_subnet.public[*].id)

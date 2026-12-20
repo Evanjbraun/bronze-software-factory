@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from factory.aws.runner import EcsRunner
 from factory.aws.store import DynamoStore
+from factory.feed import open_storage
 from factory.github.client import GitHub, GitHubApp, RestGitHub
 from factory.limits import load_limits
 from factory.orchestrator import Orchestrator, Submission
@@ -77,11 +78,8 @@ def build(env: Mapping[str, str]) -> Orchestrator:
         now=now,
     )
     store = DynamoStore(_resource("dynamodb").Table(env["FACTORY_TABLE"]))
-
-    def report(markdown: str) -> None:
-        s3.put_object(Bucket=bucket, Key="report.md", Body=markdown.encode())
-
-    return Orchestrator(store, runner, host, policy, load_limits(env), now, report)
+    feed = open_storage(env["FACTORY_FEED"])
+    return Orchestrator(store, runner, host, policy, load_limits(env), now, feed)
 
 
 @cache

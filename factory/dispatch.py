@@ -6,6 +6,7 @@ scheduled sweep is this same function on a timer.
 
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from factory.limits import Limits
 from factory.model import (
@@ -26,9 +27,22 @@ BREAKER_FAILURES = 3
 BREAKER_COOLDOWN = timedelta(hours=1)
 
 
+class Step(NamedTuple):
+    """One event that changed a task or produced commands: a line of the event log."""
+
+    event: Event
+    before: Task
+    after: Task
+    commands: list[Command]
+
+
 def dispatch(
-    tasks: Mapping[str, Task], events: Iterable[Event], ctx: Context
+    tasks: Mapping[str, Task],
+    events: Iterable[Event],
+    ctx: Context,
+    trace: list[Step] | None = None,
 ) -> tuple[dict[str, Task], list[Command]]:
+    """Apply events, then tick and admit. With `trace`, appends every step that did something."""
     store = dict(tasks)
     commands: list[Command] = []
 
@@ -40,6 +54,8 @@ def dispatch(
             task = Task(id=event.task)
         store[event.task], new = transition(task, event, ctx)
         commands.extend(new)
+        if trace is not None and (new or store[event.task] != task):
+            trace.append(Step(event, task, store[event.task], new))
 
     for event in events:
         apply(event)
@@ -60,7 +76,7 @@ def admit(tasks: Iterable[Task], limits: Limits, now: datetime) -> list[str]:
     day_room = limits.max_day_usd - spent(tasks, now - timedelta(days=1)) - reserved
     month_room = limits.max_month_usd - spent(tasks, month_start(now)) - reserved
     slots = limits.max_workers - len(active)
-    open_prs = sum(1 for t in tasks if t.head_sha and t.state not in (State.DONE, State.CANCELLED))
+    prs = open_prs(tasks)
     queue = sorted(
         (t for t in tasks if t.state == State.READY),
         key=lambda t: (not t.head_sha, t.approved_at or now, t.id),
@@ -73,13 +89,18 @@ def admit(tasks: Iterable[Task], limits: Limits, now: datetime) -> list[str]:
         if budget > day_room or budget > month_room:
             continue
         if not task.head_sha:  # new work opens a PR; repairs and reviews don't
-            if open_prs >= limits.max_open_prs:
+            if prs >= limits.max_open_prs:
                 continue
-            open_prs += 1
+            prs += 1
         chosen.append(task.id)
         day_room -= budget
         month_room -= budget
     return chosen
+
+
+def open_prs(tasks: Iterable[Task]) -> int:
+    """Pull requests waiting on review or merge: what the review queue holds."""
+    return sum(1 for t in tasks if t.head_sha and t.state not in (State.DONE, State.CANCELLED))
 
 
 def breaker_open(tasks: Iterable[Task], now: datetime) -> bool:

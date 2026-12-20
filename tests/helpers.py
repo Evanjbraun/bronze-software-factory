@@ -31,6 +31,22 @@ from factory.transition import Context
 NOW = datetime(2027, 1, 4, 22, 0, tzinfo=UTC)
 
 
+@dataclass
+class MemoryStorage:
+    """The feed in memory."""
+
+    files: dict[str, bytes] = field(default_factory=dict)
+
+    def read(self, key: str) -> bytes | None:
+        return self.files.get(key)
+
+    def write(self, key: str, data: bytes) -> None:
+        self.files[key] = data
+
+    def keys(self, prefix: str) -> list[str]:
+        return sorted(k for k in self.files if k.startswith(prefix))
+
+
 def contract(**changes: Any) -> Contract:
     fields: dict[str, Any] = {
         "objective": "Add a health endpoint",

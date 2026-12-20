@@ -64,3 +64,19 @@ variable "artifact_retention_days" {
   type        = number
   default     = 30
 }
+
+variable "archive_after_days" {
+  description = "Agent transcripts move to cold storage after this many days in the feed."
+  type        = number
+  default     = 30
+}
+
+variable "archive_storage_class" {
+  description = "Cold storage for transcripts. GLACIER_IR still opens in milliseconds; GLACIER and DEEP_ARCHIVE cost less but take hours to restore."
+  type        = string
+  default     = "GLACIER_IR"
+  validation {
+    condition     = contains(["STANDARD_IA", "GLACIER_IR", "GLACIER", "DEEP_ARCHIVE"], var.archive_storage_class)
+    error_message = "Use STANDARD_IA, GLACIER_IR, GLACIER or DEEP_ARCHIVE."
+  }
+}

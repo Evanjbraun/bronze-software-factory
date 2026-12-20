@@ -1,10 +1,10 @@
 from datetime import timedelta
 
-from helpers import NOW, approve, built, checks, finished, gates, launches, only, step
+from helpers import NOW, approve, built, checks, ctx, finished, gates, launches, only, step
 
-from factory.dispatch import admit, breaker_open
+from factory.dispatch import Step, admit, breaker_open, dispatch
 from factory.limits import Limits
-from factory.model import LaunchRun, Outcome, Run, State, Task
+from factory.model import ContractApproved, LaunchRun, Outcome, Run, Start, State, Task
 
 
 def test_starts_no_more_runs_than_workers():
@@ -71,3 +71,16 @@ def test_the_breaker_opens_after_three_infrastructure_failures_and_closes_after_
     later = NOW + timedelta(hours=1)
     tasks, commands = step(tasks, now=later, max_workers=3)
     assert len(launches(commands)) == 3
+
+
+def test_the_trace_holds_only_steps_that_did_something():
+    trace: list[Step] = []
+    tasks, _ = dispatch({}, [approve("1")], ctx(), trace)
+    assert [(type(s.event), s.before.state, s.after.state) for s in trace] == [
+        (ContractApproved, State.DRAFT, State.READY),
+        (Start, State.READY, State.RUNNING),
+    ]
+    assert isinstance(trace[-1].commands[0], LaunchRun)
+    trace.clear()
+    dispatch(tasks, [approve("1")], ctx(), trace)  # a duplicate and an idle tick
+    assert trace == []

@@ -2,19 +2,21 @@
 
 A run gathers what changed: submissions from the ingest path (whatever their source),
 results of finished jobs from the runner, and reviews and merges from the code host. It
-applies the rules in `dispatch`, carries out the commands, runs the merge queue, and saves
-the records. Each port (store, runner, code host) has a cloud implementation and an
-in-memory one for tests.
+applies the rules in `dispatch`, carries out the commands, runs the merge queue, saves the
+records, and publishes the feed. Each port (store, runner, code host, feed) has a cloud
+implementation and an in-memory one for tests.
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Protocol
 
 from pydantic import field_validator
 
 from factory.contract import acceptance_test_files
-from factory.dispatch import dispatch
+from factory.dispatch import Step, dispatch
+from factory.feed import Storage, TaskStatus, entries, publish, read_control, snapshot
 from factory.github.client import GitHub, GitHubError
 from factory.jobs import AGENT_KINDS, Job, JobResult, MergeCheck, lost
 from factory.limits import Limits
@@ -109,13 +111,15 @@ class Orchestrator:
         policy: Callable[[str], Policy],
         limits: Limits,
         now: Callable[[], datetime],
-        report: Callable[[str], None] = lambda _: None,
+        feed: Storage,
         say: Callable[[str], None] = print,
     ):
         self.store, self.runner, self.host, self.policy = store, runner, host, policy
-        self.limits, self.now, self.report, self.say = limits, now, report, say
+        self.limits, self.now, self.feed, self.say = limits, now, feed, say
 
     def run(self, submissions: list[Submission]) -> dict[str, TaskRecord]:
+        control = read_control(self.feed)  # first: if it can't be read, nothing starts
+        limits = replace(self.limits, max_workers=0) if control.stopped else self.limits
         records = self.store.active()
         loaded = {n: r.model_copy() for n, r in records.items()}
         risks: dict[str, frozenset[str]] = {}
@@ -130,9 +134,10 @@ class Orchestrator:
         }
         merged = frozenset(self.store.done(depends))
         tasks = {n: r.task for n, r in records.items()}
+        steps: list[Step] = []
         for _ in range(MAX_PASSES):
-            ctx = Context(self.now(), self.limits, merged, task_risks=risks)
-            tasks, commands = dispatch(tasks, events, ctx)
+            ctx = Context(self.now(), limits, merged, task_risks=risks)
+            tasks, commands = dispatch(tasks, events, ctx, steps)
             for n, task in tasks.items():
                 records[n] = records[n].model_copy(update={"task": task})
             events = [e for c in commands for e in self._execute(c, records)]
@@ -148,7 +153,19 @@ class Orchestrator:
                 revision = before.revision if before else 0
                 records[n] = record.model_copy(update={"revision": revision + 1})
                 self.store.save(records[n], before.revision if before else None)
-        self.report(render_report([r.task for r in records.values()], self.limits, self.now()))
+        now = self.now()
+        status = snapshot(
+            [
+                TaskStatus(task=r.task, repo=r.repo, source=r.source, jobs=tuple(r.jobs.values()))
+                for r in records.values()
+            ],
+            self.limits,
+            control,
+            now,
+        )
+        log = entries(steps, {n: r.repo for n, r in records.items()}, now)
+        report = render_report([r.task for r in records.values()], self.limits, now, control)
+        publish(self.feed, status, log, report)
         return records
 
     def _submitted(

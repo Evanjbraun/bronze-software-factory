@@ -14,9 +14,11 @@ from moto import mock_aws
 
 from factory import git
 from factory.aws import container, handler
+from factory.aws.feed import S3Storage
 from factory.aws.runner import EcsRunner
 from factory.aws.store import DynamoStore
 from factory.aws.submit import from_file, send
+from factory.feed import open_storage
 from factory.jobs import Job, JobResult
 from factory.model import ChecksFinished, State, Task
 from factory.orchestrator import Conflict, Submission, TaskRecord
@@ -263,3 +265,16 @@ def test_submit_refuses_a_contract_that_isn_t_ready(tmp_path):
     sample = sample_repo(tmp_path)
     with pytest.raises(ValueError, match="owner/name"):
         from_file(sample / "issues/slugify.md", "app")
+
+
+def test_the_s3_feed_reads_writes_and_lists_under_its_prefix():
+    s3 = bucket()
+    feed = open_storage(f"s3://{BUCKET}/feed")
+    assert isinstance(feed, S3Storage)
+    assert feed.read("status.json") is None
+    feed.write("status.json", b"{}")
+    feed.write("events/2027-01-04/a.jsonl", b"line\n")
+    s3.put_object(Bucket=BUCKET, Key="jobs/other", Body=b"")
+    assert feed.read("status.json") == b"{}"
+    assert feed.keys("") == ["events/2027-01-04/a.jsonl", "status.json"]
+    assert s3.get_object(Bucket=BUCKET, Key="feed/status.json")["Body"].read() == b"{}"
