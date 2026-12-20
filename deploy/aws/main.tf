@@ -335,6 +335,13 @@ resource "aws_iam_role_policy" "dispatcher" {
         Resource = "${aws_s3_bucket.artifacts.arn}/*"
       },
       {
+        # Without it, S3 answers a read of a result not yet written with "access denied"
+        # instead of "not found", and the dispatcher can't tell a running job from an error.
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = aws_s3_bucket.artifacts.arn
+      },
+      {
         Effect   = "Allow"
         Action   = ["ecs:RunTask"]
         Resource = [for d in aws_ecs_task_definition.jobs : "${d.arn_without_revision}:*"]
