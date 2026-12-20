@@ -47,6 +47,7 @@ def run_worker(
                 summary = f"setup command failed: {command}\n{(done.err or done.out)[-1500:]}"
                 return _finished(launch, Outcome.INFRA, summary=summary)
         prompt = build_prompt(launch, task, repo, workflow, roles)
+        version = git.last_change(repo, roles / f"{launch.role}.md")
         (logs / "prompt.md").write_text(prompt, encoding="utf-8")
         commands = workflow.builder_commands if builder else ()
         result = harness.run(
@@ -56,7 +57,7 @@ def run_worker(
         head = (
             git.commit_all(workdir, f"factory: task {task.id}, run {launch.run}") if builder else ""
         )
-        return to_event(launch, result, head)
+        return to_event(launch, result, head, version)
     finally:
         git.remove_worktree(repo, workdir)
         workdir.parent.rmdir()
@@ -116,7 +117,14 @@ def _evidence(task: Task) -> str:
     return "\n".join(lines)
 
 
-def to_event(launch: LaunchRun, result: HarnessResult, head: str) -> RunFinished:
+def to_event(
+    launch: LaunchRun, result: HarnessResult, head: str, prompt_sha: str = ""
+) -> RunFinished:
+    event = _to_event(launch, result, head)
+    return event.model_copy(update={"prompt_sha": prompt_sha})
+
+
+def _to_event(launch: LaunchRun, result: HarnessResult, head: str) -> RunFinished:
     if result.kind != "ok":
         return _finished(
             launch, _HARNESS_OUTCOMES[result.kind], result.cost_usd, result.error, head

@@ -26,6 +26,14 @@ def rev(repo: Path, ref: str = "HEAD") -> str:
     return git(repo, "rev-parse", ref).strip()
 
 
+def last_change(repo: Path, path: Path) -> str:
+    """The commit that last changed `path`, or "" if git has no record of it."""
+    try:
+        return git(repo, "log", "-1", "--format=%H", "--", str(path)).strip()
+    except RuntimeError:
+        return ""
+
+
 def common_dir(repo: Path) -> Path:
     """The repository's .git folder, shared by its worktrees."""
     return (repo / git(repo, "rev-parse", "--git-common-dir").strip()).resolve()

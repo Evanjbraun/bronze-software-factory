@@ -21,6 +21,7 @@ from factory.model import (
 )
 from factory.orchestrator import Conflict, Orchestrator, Submission, TaskRecord
 from factory.policy import Policy
+from factory.prompts import read_prompts
 
 REPO = "acme/app"
 
@@ -158,6 +159,7 @@ def test_a_submission_starts_a_builder_on_the_default_branch():
     assert record.task.state == State.RUNNING and record.source == "cli"
     assert record.revision == 1 and job.id in record.jobs
     assert b"Factory report" in (w.feed.read("report.md") or b"")
+    assert read_prompts(w.feed).heads == {REPO: "m1"}
 
 
 def test_a_repository_without_factory_settings_is_refused():
@@ -198,6 +200,9 @@ def test_a_build_is_published_before_the_task_sees_it():
     assert pr is not None and pr.draft and pr.head_sha == "c1"
     assert [j.sha for j in w.jobs("evidence")] == ["c1"]
     assert w.record().task.state == State.CHECKING
+    status = read_status(w.feed)
+    assert status is not None
+    assert status.tasks[0].pr_url == f"https://github.com/{REPO}/pull/{pr.number}"
 
 
 def test_a_clean_review_marks_the_pull_request_ready_with_the_packet():

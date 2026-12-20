@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field, replace
 from itertools import count
 
-from factory.github.client import GitHubError, PullRequest, Review
+from factory.github.client import Commit, GitHubError, PullRequest, Review
 
 
 @dataclass
@@ -12,6 +12,7 @@ class FakeGitHub:
     default_branch: str = "main"
     branches: dict[str, str] = field(default_factory=lambda: {"main": "m1"})
     files: dict[tuple[str, str], str] = field(default_factory=dict)  # (path, ref) -> text
+    history: dict[str, list[Commit]] = field(default_factory=dict)  # path -> commits, newest first
     pulls: dict[str, PullRequest] = field(default_factory=dict)  # head branch -> pull request
     bodies: dict[int, str] = field(default_factory=dict)
     review_list: dict[int, list[Review]] = field(default_factory=dict)
@@ -38,6 +39,9 @@ class FakeGitHub:
 
     def read_file(self, path: str, ref: str) -> str | None:
         return self.files.get((path, ref))
+
+    def commits(self, path: str, ref: str, limit: int) -> list[Commit]:
+        return self.history.get(path, [])[:limit]
 
     def pull_for(self, head: str) -> PullRequest | None:
         return self.pulls.get(head)

@@ -170,9 +170,10 @@ def _run_finished(task: Task, e: RunFinished, ctx: Context) -> Result:
     if run is None:
         return task, []
     if run.finished_at is not None:
-        # A late result from a run the orchestrator ended: keep its cost, change nothing else.
+        # A late result from a run the orchestrator ended: keep its cost and prompt, nothing else.
         if run.outcome in (Outcome.TIMED_OUT, Outcome.CANCELLED) and not run.cost_usd:
-            late = run.model_copy(update={"cost_usd": e.cost_usd, "summary": e.summary})
+            update = {"cost_usd": e.cost_usd, "summary": e.summary, "prompt_sha": e.prompt_sha}
+            late = run.model_copy(update=update)
             return _replace_run(task, late), []
         return task, []
     done = run.model_copy(
@@ -181,6 +182,7 @@ def _run_finished(task: Task, e: RunFinished, ctx: Context) -> Result:
             "outcome": e.outcome,
             "cost_usd": e.cost_usd,
             "summary": e.summary,
+            "prompt_sha": e.prompt_sha,
         }
     )
     task = _replace_run(task, done)

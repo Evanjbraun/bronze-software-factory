@@ -1,6 +1,7 @@
 // Prompts: the role prompts each repository gives its agents, every version, how each version
 // did, and what changed. Read-only: prompts change through a reviewed pull request.
 
+import { finishedRuns } from "../data.js";
 import { ago, h, icon, pct, usd, when } from "../dom.js";
 
 const ROLES = [["builder", "Builder"], ["reviewer", "Reviewer"]];
@@ -22,7 +23,7 @@ export function render(el, st, route) {
       h("button", { type: "button", class: r === repo ? "on" : null, "aria-pressed": String(r === repo), onclick: () => go(r, roleKey) }, r))),
     h("div", { class: "chips", role: "group", "aria-label": "Role" }, ROLES.map(([k, name]) =>
       h("button", { type: "button", class: k === roleKey ? "on" : null, "aria-pressed": String(k === roleKey), onclick: () => go(repo, k) }, name))),
-    st.meta.demo ? h("span", { class: "note" }, "Per-version results are demo data until runs record their prompt version.") : null));
+    h("span", { class: "note" }, "Results are from runs in the last 31 days. Infrastructure and provider failures don't count against a prompt.")));
 
   const entry = doc.repos[repo]?.[roleKey];
   if (!entry) return;
@@ -31,6 +32,8 @@ export function render(el, st, route) {
   const i = Math.max(0, versions.findIndex((v) => v.sha === pick));
   const shown = versions[i];
   const before = versions[i + 1];
+  const results = versionResults(st, repo, roleKey);
+  const none = { runs: 0, rate: null, cost: null };
   el.append(h("div", { class: "grid cols-main" },
     h("div", { class: "stack" },
       h("section", { class: "card" },
@@ -46,10 +49,10 @@ export function render(el, st, route) {
         h("div", { class: "card-head" }, h("h3", {}, icon("analytics"), "Versions", h("span", { class: "count" }, versions.length))),
         h("div", { class: "table-wrap" }, h("table", { class: "versions" },
           h("thead", {}, h("tr", {}, ["Version", "Runs", "Succeeded", "Avg cost"].map((c, k) => h("th", { class: k ? "num" : null }, c)))),
-          h("tbody", {}, versions.map((v) => h("tr", { class: `link${v.sha === shown.sha ? " on" : ""}`,
+          h("tbody", {}, versions.map((v) => { const r = results.get(v.sha) || none; return h("tr", { class: `link${v.sha === shown.sha ? " on" : ""}`,
             onclick: () => { location.hash = `#/prompts?repo=${encodeURIComponent(repo)}&role=${roleKey}&v=${v.sha}`; } },
           h("td", {}, h("div", { class: "row-title" }, v.message), h("div", { class: "row-meta" }, h("span", { class: "mono" }, v.sha.slice(0, 7)), h("span", {}, when(v.at)))),
-          h("td", { class: "num" }, v.runs), h("td", { class: "num" }, pct(v.success_rate)), h("td", { class: "num" }, usd(v.avg_cost_usd)))))))),
+          h("td", { class: "num" }, st.eventsReady ? r.runs : "—"), h("td", { class: "num" }, pct(r.rate)), h("td", { class: "num" }, usd(r.cost))); }))))),
       h("section", { class: "card" },
         h("div", { class: "card-head" }, h("h3", {}, icon("tasks"), "How a run's prompt is built")),
         h("ol", { class: "timeline" }, (roleKey === "builder"
@@ -60,8 +63,26 @@ export function render(el, st, route) {
         h("div", { class: "card-head" }, h("h3", {}, icon("agents"), "Model")),
         h("div", { class: "card-body" }, h("dl", { class: "kv" },
           h("dt", {}, "Harness"), h("dd", {}, "Claude Code, headless"),
-          h("dt", {}, "Model"), h("dd", { class: "mono" }, doc.model || "harness default"),
+          h("dt", {}, "Model"), h("dd", { class: "mono" }, doc.models?.[repo] || doc.model || "harness default"),
           h("dt", {}, "Tools"), h("dd", {}, roleKey === "builder" ? "Bash (allowed commands only), Read, Edit, Write, Glob, Grep" : "Read, Glob, Grep")))))));
+}
+
+// How each version of a role's prompt did: runs that reached an agent outcome, the share that
+// succeeded, and their average cost. Runs record the commit of the prompt they ran with.
+const SETUP = new Set(["infra", "provider", "cancelled"]);
+
+function versionResults(st, repo, role) {
+  const out = new Map();
+  for (const run of finishedRuns({ ...st, repo: "" })) {
+    if (run.repo !== repo || run.role !== role || !run.prompt_sha || SETUP.has(run.outcome)) continue;
+    const r = out.get(run.prompt_sha) || { runs: 0, good: 0, spent: 0 };
+    r.runs += 1;
+    r.good += run.outcome === "succeeded" ? 1 : 0;
+    r.spent += run.cost_usd || 0;
+    out.set(run.prompt_sha, r);
+  }
+  for (const r of out.values()) Object.assign(r, { rate: r.good / r.runs, cost: r.spent / r.runs });
+  return out;
 }
 
 // A line diff: longest common subsequence, then additions and removals with a little context.

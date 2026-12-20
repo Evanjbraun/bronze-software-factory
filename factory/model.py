@@ -105,6 +105,7 @@ class Run(Record):
     outcome: Outcome | None = None
     cost_usd: float = 0.0
     summary: str = ""
+    prompt_sha: str = ""  # the commit that last changed the role prompt it ran with
 
 
 class Task(Record):
@@ -167,6 +168,7 @@ class RunFinished(Event):
     summary: str = ""
     head_sha: str = ""
     findings: tuple[Finding, ...] = ()
+    prompt_sha: str = ""
 
 
 class GatesFinished(Event):

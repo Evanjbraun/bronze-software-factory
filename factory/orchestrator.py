@@ -46,6 +46,7 @@ from factory.model import (
     Task,
 )
 from factory.policy import Policy
+from factory.prompts import read_prompts, refresh, write_prompts
 from factory.report import render_report
 from factory.transition import Context
 
@@ -82,6 +83,7 @@ class TaskRecord(Record):
     merge_asked: dict[str, datetime] = {}  # default-branch commit -> when a merge check was
     merge_checks: tuple[MergeCheck, ...] = ()
     deaths: dict[str, int] = {}  # check -> how many of its jobs ended without a result
+    pr: int = 0  # the pull request's number, once opened
     revision: int = 0  # bumped on every save; a save expects the revision it loaded
 
 
@@ -159,7 +161,13 @@ class Orchestrator:
         now = self.now()
         status = snapshot(
             [
-                TaskStatus(task=r.task, repo=r.repo, source=r.source, jobs=tuple(r.jobs.values()))
+                TaskStatus(
+                    task=r.task,
+                    repo=r.repo,
+                    source=r.source,
+                    jobs=tuple(r.jobs.values()),
+                    pr_url=f"https://github.com/{r.repo}/pull/{r.pr}" if r.pr else "",
+                )
                 for r in records.values()
             ],
             self.limits,
@@ -169,6 +177,10 @@ class Orchestrator:
         log = entries(steps, {n: r.repo for n, r in records.items()}, now)
         report = render_report([r.task for r in records.values()], self.limits, now, control)
         publish(self.feed, status, log, report)
+        prompts = read_prompts(self.feed)
+        fresh = refresh(prompts, (r.repo for r in records.values()), self.host, now, self.say)
+        if fresh is not prompts:
+            write_prompts(self.feed, fresh)
         return records
 
     def _submitted(
@@ -329,7 +341,8 @@ class Orchestrator:
                 if pr is None:
                     title = task.contract.objective if task.contract else f"Task {task.id}"
                     body = f"Factory task {task.id}. The factory fills this in when it's ready."
-                    gh.create_pull(f"factory/{task.id}", title[:120], body)
+                    number = gh.create_pull(f"factory/{task.id}", title[:120], body)
+                    records[task.id] = record.model_copy(update={"pr": number})
                 elif not pr.draft:
                     gh.set_draft(pr.number, True)  # a repair goes back to draft
             case RunGates():

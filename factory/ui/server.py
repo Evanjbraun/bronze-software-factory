@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 from factory.feed import (
     EVENTS,
+    PROMPTS,
     Control,
     Storage,
     read_control,
@@ -28,7 +29,6 @@ from factory.feed import (
 )
 
 STATIC = Path(__file__).parent / "static"
-PROMPTS = "prompts.json"
 MAX_DAYS = 90
 SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,200}$")
 HEADERS = {

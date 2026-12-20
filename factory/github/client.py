@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 from urllib.parse import quote
 
@@ -39,6 +40,13 @@ class Review:
     body: str
 
 
+@dataclass(frozen=True)
+class Commit:
+    sha: str
+    at: datetime
+    message: str  # the subject line
+
+
 class GitHubError(RuntimeError):
     def __init__(self, message: str, status: int = 0):
         super().__init__(message)
@@ -53,6 +61,7 @@ class GitHub(Protocol):
     def set_branch(self, branch: str, sha: str) -> None: ...
     def file_exists(self, path: str, ref: str) -> bool: ...
     def read_file(self, path: str, ref: str) -> str | None: ...
+    def commits(self, path: str, ref: str, limit: int) -> list[Commit]: ...  # newest first
     def pull_for(self, head: str) -> PullRequest | None: ...
     def create_pull(self, head: str, title: str, body: str) -> int: ...
     def edit_pull(self, number: int, body: str) -> None: ...
@@ -102,6 +111,18 @@ class RestGitHub:
         if found is None:
             return None
         return base64.b64decode(found["content"]).decode("utf-8")
+
+    def commits(self, path: str, ref: str, limit: int) -> list[Commit]:
+        query = f"sha={quote(ref)}&path={quote(path)}&per_page={min(max(limit, 1), 100)}"
+        found = self._call("GET", f"repos/{self.repo}/commits?{query}")
+        return [
+            Commit(
+                c["sha"],
+                datetime.fromisoformat(c["commit"]["committer"]["date"].replace("Z", "+00:00")),
+                c["commit"]["message"].split("\n", 1)[0],
+            )
+            for c in found[:limit]
+        ]
 
     def pull_for(self, head: str) -> PullRequest | None:
         path = f"repos/{self.repo}/pulls?head={quote(f'{self.owner}:{head}')}&state=all"

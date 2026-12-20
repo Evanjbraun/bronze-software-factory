@@ -84,7 +84,7 @@ def test_a_repeated_event_changes_nothing():
     assert again is tasks["1"] and commands == []
 
 
-def test_a_timed_out_run_is_replaced_and_its_late_result_only_records_cost():
+def test_a_timed_out_run_is_replaced_and_its_late_result_only_records_its_cost():
     tasks, commands = step({}, approve())
     first = only(commands, LaunchRun)
     later = NOW + timedelta(minutes=91)

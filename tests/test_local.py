@@ -30,6 +30,7 @@ def test_the_sample_task_reaches_review_with_evidence(tmp_path):
     assert "+    plain = unicodedata.normalize" in reviewer_prompt
     assert (git.common_dir(repo) / "factory/1/packet.md").exists()
     assert git.git(repo, "worktree", "list").count("\n") == 1  # checkouts cleaned up
+    assert {r.prompt_sha for r in task.runs} == {git.rev(repo, "main")}  # the prompts' commit
 
 
 def test_editing_a_frozen_test_sends_the_work_back(tmp_path):

@@ -27,6 +27,7 @@ STATUS = "status.json"
 CONTROL = "control.json"
 REPORT = "report.md"
 EVENTS = "events/"
+PROMPTS = "prompts.json"
 
 
 class Storage(Protocol):

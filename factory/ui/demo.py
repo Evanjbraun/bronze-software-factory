@@ -59,6 +59,7 @@ from factory.model import (
     State,
     Task,
 )
+from factory.prompts import Prompts, PromptVersion, RolePrompt, write_prompts
 from factory.report import render_report
 from factory.transition import Context
 
@@ -158,7 +159,7 @@ class Demo:
         self.transcripts: dict[str, list[dict[str, Any]]] = {}  # agent job -> its lines
         self.due: dict[str, tuple[datetime, datetime]] = {}  # agent job -> (start, end)
         self.shown: dict[str, int] = {}
-        self.finished: list[tuple[str, str, datetime, Outcome, float]] = []  # for prompt stats
+        self.prompt_versions: dict[str, dict[str, list[PromptVersion]]] = {}
         self._seq = itertools.count()
         self._prs = itertools.count(118)
         self._chunks = itertools.count()
@@ -169,6 +170,7 @@ class Demo:
 
     def history(self, end: datetime, days: int = 30) -> None:
         start = (end - timedelta(days=days)).replace(second=0, microsecond=0)
+        self.prompt_versions = self._prompt_history(end)
         self.keep_transcripts_after = end - timedelta(days=3)
         arrivals = self._arrivals(start, end) + self._scenarios(end)
         arrivals.sort(key=lambda a: a[0])
@@ -183,7 +185,7 @@ class Demo:
             t += timedelta(minutes=10)
         self._stream(end)
         self.publish(end, [])
-        self.feed.write("prompts.json", json.dumps(self._prompts(end)).encode())
+        write_prompts(self.feed, self._prompts(end))
 
     def _arrivals(self, start: datetime, end: datetime) -> list[tuple[Any, ...]]:
         out = []
@@ -273,10 +275,6 @@ class Demo:
             item = heapq.heappop(self.queue)
             if item.job:
                 self._finish_job(item.event.task, item.job, now)
-            if isinstance(item.event, RunFinished) and item.event.task in self.repos:
-                role = "builder" if "-builder-" in item.event.run else "reviewer"
-                e = item.event
-                self.finished.append((self.repos[e.task], role, now, e.outcome, e.cost_usd))
             due.append(item.event)
         stopped = read_control(self.feed).stopped
         limits = replace(LIMITS, max_workers=0) if stopped else LIMITS
@@ -382,6 +380,7 @@ class Demo:
             cost_usd=cost,
             summary=summary,
             head_sha=_sha(self.rng) if outcome == Outcome.SUCCEEDED else "",
+            prompt_sha=self._prompt_sha(task.id, "builder", now),
         )
         self._agent(
             c.run, now, minutes, _builder_lines(task, outcome, summary, cost, minutes, self.rng)
@@ -410,6 +409,7 @@ class Demo:
             cost_usd=cost,
             summary=summary,
             findings=findings,
+            prompt_sha=self._prompt_sha(task.id, "reviewer", now),
         )
         self._agent(c.run, now, minutes, _reviewer_lines(task, findings, cost, minutes, self.rng))
         self._later(now, minutes, event, c.run)
@@ -549,12 +549,13 @@ class Demo:
 
     # ---- prompts, with how each version did ----
 
-    def _prompts(self, now: datetime) -> dict[str, Any]:
+    def _prompt_history(self, end: datetime) -> dict[str, dict[str, list[PromptVersion]]]:
+        """Each repository's role prompts and when they changed, oldest first."""
         texts = {
             role: files("factory.templates").joinpath(f"{role}.md").read_text(encoding="utf-8")
             for role in ("builder", "reviewer")
         }
-        history = {
+        changes = {
             "builder": [
                 (
                     29,
@@ -577,38 +578,43 @@ class Demo:
                 (11, "Flag changes outside the contract", texts["reviewer"]),
             ],
         }
-        repos: dict[str, Any] = {}
-        for repo in WORK:
-            roles = {}
-            for role, versions in history.items():
-                out = []
-                for i, (ago, message, text) in enumerate(versions):
-                    since = now - timedelta(days=ago)
-                    until = (
-                        now - timedelta(days=versions[i + 1][0]) if i + 1 < len(versions) else now
+        shas = random.Random(1)  # apart from the main sequence, so the month plays the same
+        return {
+            repo: {
+                role: [
+                    PromptVersion(
+                        sha=_sha(shas),
+                        at=end - timedelta(days=ago, hours=shas.uniform(0, 8)),
+                        message=message,
+                        text=text,
                     )
-                    runs = [
-                        f
-                        for f in self.finished
-                        if f[0] == repo and f[1] == role and since <= f[2] < until
-                    ]
-                    good = sum(1 for f in runs if f[3] == Outcome.SUCCEEDED)
-                    out.append(
-                        {
-                            "sha": _sha(self.rng)[:12],
-                            "at": since.isoformat(),
-                            "message": message,
-                            "text": text,
-                            "runs": len(runs),
-                            "success_rate": round(good / len(runs), 3) if runs else None,
-                            "avg_cost_usd": round(sum(f[4] for f in runs) / len(runs), 2)
-                            if runs
-                            else None,
-                        }
+                    for ago, message, text in versions
+                ]
+                for role, versions in changes.items()
+            }
+            for repo in WORK
+        }
+
+    def _prompt_sha(self, task: str, role: str, now: datetime) -> str:
+        versions = self.prompt_versions.get(self.repos[task], {}).get(role, [])
+        return next((v.sha for v in reversed(versions) if v.at <= now), "")
+
+    def _prompts(self, now: datetime) -> Prompts:
+        return Prompts(
+            at=now,
+            heads={repo: _sha(random.Random(repo)) for repo in self.prompt_versions},
+            models={repo: MODEL for repo in self.prompt_versions},
+            repos={
+                repo: {
+                    role: RolePrompt(
+                        path=f".factory/roles/{role}.md",
+                        versions=tuple(v for v in reversed(versions) if v.at <= now),
                     )
-                roles[role] = {"path": f".factory/roles/{role}.md", "versions": out[::-1]}
-            repos[repo] = roles
-        return {"at": now.isoformat(), "model": MODEL, "repos": repos}
+                    for role, versions in roles.items()
+                }
+                for repo, roles in self.prompt_versions.items()
+            },
+        )
 
     # ---- served: keep the factory moving ----
 
