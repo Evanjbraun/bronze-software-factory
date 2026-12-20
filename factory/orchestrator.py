@@ -15,7 +15,7 @@ from typing import Protocol
 from pydantic import field_validator
 
 from factory.contract import acceptance_test_files
-from factory.dispatch import Step, dispatch
+from factory.dispatch import Step, counts_since, dispatch
 from factory.feed import Storage, TaskStatus, entries, publish, read_control, snapshot
 from factory.github.client import GitHub, GitHubError
 from factory.jobs import AGENT_KINDS, Job, JobResult, MergeCheck, lost
@@ -90,7 +90,10 @@ class Conflict(RuntimeError):
 
 
 class Store(Protocol):
-    def active(self) -> dict[str, TaskRecord]: ...
+    def current(self, since: datetime) -> dict[str, TaskRecord]:
+        """Unfinished tasks, and finished ones with a run that ended at or after `since`."""
+        ...
+
     def get(self, task: str) -> TaskRecord | None: ...
     def done(self, tasks: set[str]) -> set[str]: ...
     def save(self, record: TaskRecord, expected: int | None) -> None: ...  # Conflict if stale
@@ -120,7 +123,7 @@ class Orchestrator:
     def run(self, submissions: list[Submission]) -> dict[str, TaskRecord]:
         control = read_control(self.feed)  # first: if it can't be read, nothing starts
         limits = replace(self.limits, max_workers=0) if control.stopped else self.limits
-        records = self.store.active()
+        records = self.store.current(counts_since(self.now()))  # finished work still costs
         loaded = {n: r.model_copy() for n, r in records.items()}
         risks: dict[str, frozenset[str]] = {}
         events: list[Event] = []

@@ -1,7 +1,7 @@
 """The Durable Orchestrator with in-memory ports: a submission in, jobs and a pull request out."""
 
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fake_github import FakeGitHub
 from helpers import NOW, MemoryStorage, contract
@@ -29,9 +29,14 @@ REPO = "acme/app"
 class FakeStore:
     records: dict[str, TaskRecord] = field(default_factory=dict)
 
-    def active(self) -> dict[str, TaskRecord]:
+    def current(self, since: datetime) -> dict[str, TaskRecord]:
         finished = {State.DONE, State.CANCELLED}
-        return {n: r for n, r in self.records.items() if r.task.state not in finished}
+        return {
+            n: r
+            for n, r in self.records.items()
+            if r.task.state not in finished
+            or any(run.finished_at and run.finished_at >= since for run in r.task.runs)
+        }
 
     def get(self, task: str) -> TaskRecord | None:
         return self.records.get(task)
@@ -219,6 +224,27 @@ def test_approval_runs_a_merge_check_then_merges():
     w.run()
     assert w.gh.merges == [(pr.number, "c1")]
     assert w.record().task.state == State.DONE
+
+
+def test_a_merged_task_still_counts_against_the_daily_cap():
+    w = World(max_attempt_usd=1, max_day_usd=1.5)
+    w.to_approval()  # the build cost $0.50
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None
+    w.gh.review(pr.number, "APPROVED", "c1")
+    w.run()
+    w.finish(w.jobs("merge-check")[0], merge_check=MergeCheck(sha="c1", base="m1", failing=()))
+    w.run()
+    assert w.record().task.state == State.DONE
+
+    w.submit("s2", budget_usd=1.2)  # $1.00 of room is left today
+    assert w.record("s2").task.state == State.READY and len(w.jobs("builder")) == 1
+    status = read_status(w.feed)
+    assert status is not None and status.spent_day_usd == 0.5
+
+    w.now += timedelta(days=1, minutes=1)
+    w.run()  # yesterday's spend has aged out of the 24 hours
+    assert w.record("s2").task.state == State.RUNNING
 
 
 def test_a_merge_check_against_an_old_base_runs_again():

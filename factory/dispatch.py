@@ -129,3 +129,9 @@ def spent(tasks: Iterable[Task], since: datetime) -> float:
 
 def month_start(now: datetime) -> datetime:
     return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def counts_since(now: datetime) -> datetime:
+    """The earliest a run can have finished and still count against a cap or the breaker.
+    A merged or cancelled task's runs count as long as an active one's do."""
+    return min(now - timedelta(days=1), month_start(now))

@@ -20,7 +20,7 @@ from factory.aws.store import DynamoStore
 from factory.aws.submit import from_file, send
 from factory.feed import open_storage
 from factory.jobs import Job, JobResult
-from factory.model import ChecksFinished, State, Task
+from factory.model import ChecksFinished, Role, Run, State, Task
 from factory.orchestrator import Conflict, Submission, TaskRecord
 
 NOW = datetime(2027, 1, 4, 22, 0, tzinfo=UTC)
@@ -56,8 +56,15 @@ def bucket() -> Any:
     return s3
 
 
-def record(task: str = "t1", state: State = State.RUNNING, revision: int = 1) -> TaskRecord:
-    return TaskRecord(task=Task(id=task, state=state), repo="acme/app", revision=revision)
+def record(
+    task: str = "t1", state: State = State.RUNNING, revision: int = 1, ended: datetime | None = None
+) -> TaskRecord:
+    runs = (Run(id=f"{task}-builder-1", role=Role.BUILDER, started_at=NOW, finished_at=ended),)
+    return TaskRecord(
+        task=Task(id=task, state=state, runs=runs if ended else ()),
+        repo="acme/app",
+        revision=revision,
+    )
 
 
 def test_the_store_saves_only_over_the_revision_it_read():
@@ -72,12 +79,15 @@ def test_the_store_saves_only_over_the_revision_it_read():
     assert stored is not None and stored.revision == 2
 
 
-def test_the_store_lists_active_tasks_and_finds_finished_ones():
+def test_the_store_lists_current_tasks_and_finds_finished_ones():
     store = DynamoStore(table())
     store.save(record("running"), None)
     store.save(record("merged", State.DONE), None)
     store.save(record("dropped", State.CANCELLED), None)
-    assert set(store.active()) == {"running"}
+    store.save(record("spent", State.DONE, ended=NOW), None)  # its cost still counts
+    store.save(record("old", State.DONE, ended=NOW - timedelta(days=40)), None)
+    assert set(store.current(NOW - timedelta(days=1))) == {"running", "spent"}
+    assert set(store.current(NOW + timedelta(hours=1))) == {"running"}
     assert store.done({"running", "merged", "dropped", "unknown"}) == {"merged"}
 
 

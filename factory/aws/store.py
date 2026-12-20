@@ -1,5 +1,11 @@
-"""Task records in DynamoDB: one item per task, saved only if nobody saved it since it was read."""
+"""Task records in DynamoDB: one item per task, saved only if nobody saved it since it was read.
 
+Each item carries `active` (1 until the task is done or cancelled) and `last_run` (when its
+latest run ended, in epoch seconds), so one scan finds what is in progress and what still
+counts against the spending caps.
+"""
+
+from datetime import datetime
 from typing import Any
 
 from botocore.exceptions import ClientError
@@ -16,11 +22,11 @@ class DynamoStore:
     def __init__(self, table: Any):
         self.table = table
 
-    def active(self) -> dict[str, TaskRecord]:
+    def current(self, since: datetime) -> dict[str, TaskRecord]:
         records: dict[str, TaskRecord] = {}
         scan: dict[str, Any] = {
-            "FilterExpression": "active = :yes",
-            "ExpressionAttributeValues": {":yes": 1},
+            "FilterExpression": "active = :yes OR last_run >= :since",
+            "ExpressionAttributeValues": {":yes": 1, ":since": int(since.timestamp())},
         }
         while True:
             page = self.table.scan(**scan)
@@ -45,6 +51,9 @@ class DynamoStore:
             "revision": record.revision,
             "active": 0 if record.task.state in FINISHED else 1,
         }
+        ends = [r.finished_at for r in record.task.runs if r.finished_at is not None]
+        if ends:
+            item["last_run"] = int(max(ends).timestamp())
         if expected is None:
             condition: dict[str, Any] = {"ConditionExpression": "attribute_not_exists(task)"}
         else:
