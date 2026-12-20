@@ -81,8 +81,9 @@ function reposCard(st) {
   const add = (repo) => rows.get(repo) || rows.set(repo, { repo, active: 0, prs: 0, merged: 0, last: 0 }).get(repo);
   for (const t of st.status?.tasks || []) {
     const r = add(t.repo);
+    if (["done", "cancelled"].includes(t.task.state)) continue; // finished this month
     r.active += 1;
-    if (t.task.head_sha && !["done", "cancelled"].includes(t.task.state)) r.prs += 1;
+    if (t.task.head_sha) r.prs += 1;
   }
   const month = Date.now() - 30 * 864e5;
   for (const t of history({ ...st, repo: "" }).values()) {

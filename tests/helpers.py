@@ -46,6 +46,9 @@ class MemoryStorage:
     def keys(self, prefix: str) -> list[str]:
         return sorted(k for k in self.files if k.startswith(prefix))
 
+    def delete(self, key: str) -> None:
+        self.files.pop(key, None)
+
 
 def contract(**changes: Any) -> Contract:
     fields: dict[str, Any] = {
@@ -158,9 +161,13 @@ class FakeHarness:
     builds: list[Callable[[Path], str]]
     findings: str = '{"findings": []}'
     prompts: list[tuple[Role, str]] = field(default_factory=list)
+    on_line: Callable[[str], None] | None = None  # gets a short transcript, as Claude Code's
 
     def run(self, role, prompt, cwd, budget_usd, timeout_min, commands) -> HarnessResult:
         self.prompts.append((role, prompt))
+        if self.on_line:
+            self.on_line('{"type": "system", "subtype": "init"}')
+            self.on_line('{"type": "result", "subtype": "success"}')
         if role == Role.REVIEWER:
             return HarnessResult("ok", self.findings, cost_usd=0.25)
         return HarnessResult("ok", self.builds.pop(0)(cwd), cost_usd=1.0)

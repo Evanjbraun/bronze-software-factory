@@ -10,9 +10,11 @@ from factory import cli
 from factory.feed import (
     Control,
     Folder,
+    compact,
     open_storage,
     publish,
     read_control,
+    read_day,
     snapshot,
     write_control,
 )
@@ -27,6 +29,43 @@ def test_a_folder_feed_reads_writes_and_lists(tmp_path):
     assert feed.read("status.json") == b"{}"
     assert feed.keys("events/") == ["events/2027-01-04/a.jsonl"]
     assert not list((tmp_path / "feed").rglob(".tmp-*"))
+    feed.delete("events/2027-01-04/a.jsonl")
+    feed.delete("events/2027-01-04/a.jsonl")  # already gone: nothing happens
+    assert feed.keys("events/") == []
+
+
+def logged(feed: MemoryStorage, day: str, *runs: str) -> None:
+    for run in runs:
+        feed.write(f"events/{day}/{run}.jsonl", f"{day} {run}\n".encode())
+
+
+def test_finished_days_are_folded_into_one_file_and_today_is_left_alone():
+    feed = MemoryStorage()
+    logged(feed, "2027-01-03", "a", "b")
+    logged(feed, "2027-01-04", "c")
+    assert compact(feed, "2027-01-04") == ["2027-01-03"]
+    assert feed.keys("events/") == ["events/2027-01-03.jsonl", "events/2027-01-04/c.jsonl"]
+    assert feed.read("events/2027-01-03.jsonl") == b"2027-01-03 a\n2027-01-03 b\n"
+    assert compact(feed, "2027-01-04") == []
+
+
+def test_run_files_left_by_a_failed_delete_are_deleted_not_folded_twice():
+    feed = MemoryStorage()
+    logged(feed, "2027-01-03", "a", "b")
+    feed.write("events/2027-01-03.jsonl", b"2027-01-03 a\n2027-01-03 b\n")
+    assert read_day(feed, "2027-01-03") == b"2027-01-03 a\n2027-01-03 b\n"  # no duplicates
+    compact(feed, "2027-01-04")
+    assert feed.keys("events/") == ["events/2027-01-03.jsonl"]
+    assert feed.read("events/2027-01-03.jsonl") == b"2027-01-03 a\n2027-01-03 b\n"
+
+
+def test_a_long_backlog_is_folded_a_few_days_a_run():
+    feed = MemoryStorage()
+    for day in range(1, 6):
+        logged(feed, f"2027-01-0{day}", "a")
+    assert compact(feed, "2027-01-09") == ["2027-01-01", "2027-01-02", "2027-01-03"]
+    assert compact(feed, "2027-01-09") == ["2027-01-04", "2027-01-05"]
+    assert read_day(feed, "2027-01-05") == b"2027-01-05 a\n"
 
 
 def test_a_folder_feed_refuses_keys_outside_it(tmp_path):

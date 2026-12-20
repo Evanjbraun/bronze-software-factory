@@ -13,6 +13,7 @@ from factory.model import Role
 def test_the_builder_can_edit_and_run_only_the_listed_commands():
     args = ClaudeCode(executable="claude").command(Role.BUILDER, 2.5, ("uv run pytest",))
     assert args[:2] == ["claude", "-p"]
+    assert args[args.index("--output-format") + 1] == "stream-json" and "--verbose" in args
     for flag in ("--restricted", "--strict-mcp-config", "--no-session-persistence"):
         assert flag in args
     assert args[args.index("--max-budget-usd") + 1] == "2.50"
@@ -71,6 +72,36 @@ def test_classifies_what_the_harness_reports(out, kind):
     assert result.kind == kind
     if kind == "ok":
         assert (result.text, result.cost_usd) == ("done", 0.4)
+
+
+def test_the_result_is_the_stream_s_last_result_line():
+    stream = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init"}),
+            json.dumps({"type": "assistant", "message": {"content": []}}),
+            output(type="result", total_cost_usd=1.25),
+            "",
+        ]
+    )
+    result = parse_output(stream, "")
+    assert (result.kind, result.cost_usd, result.raw) == ("ok", 1.25, stream)
+    cut_off = stream.rsplit("\n", 2)[0]  # killed before the result
+    assert parse_output(cut_off, "killed").kind == "infra"
+
+
+def test_lines_are_seen_as_the_process_writes_them(tmp_path: Path):
+    script = "import sys\nfor line in sys.stdin: print(line.strip().upper(), flush=True)"
+    seen: list[str] = []
+    done = proc.run([sys.executable, "-c", script], tmp_path, 30, "a\nb\n", on_line=seen.append)
+    assert seen == ["A", "B"] and done.out.split() == ["A", "B"] and done.code == 0
+
+
+def test_a_streamed_timeout_kills_the_whole_process_tree(tmp_path: Path):
+    sleep = "import time; time.sleep(60)"
+    child = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {sleep!r}]); {sleep}"
+    started = time.monotonic()
+    done = proc.run([sys.executable, "-c", child], tmp_path, timeout_s=2, on_line=print)
+    assert done.timed_out and time.monotonic() - started < 20
 
 
 def test_a_timeout_kills_the_whole_process_tree(tmp_path: Path):

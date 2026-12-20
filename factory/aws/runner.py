@@ -40,8 +40,7 @@ class EcsRunner:
         self.seal_key, self.read_token, self.now = seal_key, read_token, now
 
     def prefix(self, job_id: str) -> str:
-        seal = hmac.new(self.seal_key, job_id.encode(), hashlib.sha256).hexdigest()[:32]
-        return f"jobs/{job_id}-{seal}"
+        return f"jobs/{job_id}-{seal(self.seal_key, job_id)}"
 
     def launch(self, job: Job, task: Task) -> None:
         prefix = self.prefix(job.id)
@@ -111,6 +110,10 @@ class EcsRunner:
 
     def _put(self, key: str, body: str) -> None:
         self.s3.put_object(Bucket=self.bucket, Key=key, Body=body.encode())
+
+
+def seal(key: bytes, job_id: str) -> str:
+    return hmac.new(key, job_id.encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def started_by(job_id: str) -> str:

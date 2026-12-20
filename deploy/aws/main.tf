@@ -194,6 +194,11 @@ resource "aws_cloudwatch_log_group" "dispatcher" {
   retention_in_days = var.log_retention_days
 }
 
+resource "aws_cloudwatch_log_group" "relay" {
+  name              = "/aws/lambda/${var.name}-relay"
+  retention_in_days = var.log_retention_days
+}
+
 # Jobs on ECS Fargate.
 
 resource "aws_ecr_repository" "jobs" {
@@ -387,6 +392,12 @@ resource "aws_iam_role_policy" "dispatcher" {
         Resource = "${aws_s3_bucket.feed.arn}/*"
       },
       {
+        # Fold each finished day of the event log into one file, then delete its run files.
+        Effect   = "Allow"
+        Action   = ["s3:DeleteObject"]
+        Resource = "${aws_s3_bucket.feed.arn}/events/*"
+      },
+      {
         Effect   = "Allow"
         Action   = ["ecs:RunTask"]
         Resource = [for d in aws_ecs_task_definition.jobs : "${d.arn_without_revision}:*"]
@@ -475,6 +486,91 @@ resource "aws_lambda_function" "dispatcher" {
     }, var.limits)
   }
   depends_on = [aws_cloudwatch_log_group.dispatcher]
+}
+
+# The transcript relay. Jobs write transcripts only into their own sealed folder; S3 calls the
+# relay for each file, and it copies those whose seal matches their job into the feed.
+
+resource "aws_iam_role" "relay" {
+  name               = "${var.name}-relay"
+  assume_role_policy = data.aws_iam_policy_document.lambda.json
+}
+
+resource "aws_iam_role_policy_attachment" "relay_logs" {
+  role       = aws_iam_role.relay.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy" "relay" {
+  role = aws_iam_role.relay.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = "${aws_s3_bucket.artifacts.arn}/jobs/*"
+      },
+      {
+        Effect = "Allow"
+        Action = ["s3:PutObject"]
+        Resource = [
+          "${aws_s3_bucket.feed.arn}/live/*",
+          "${aws_s3_bucket.feed.arn}/transcripts/*",
+        ]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = aws_secretsmanager_secret.seal.arn
+      },
+    ]
+  })
+}
+
+resource "aws_lambda_function" "relay" {
+  function_name    = "${var.name}-relay"
+  role             = aws_iam_role.relay.arn
+  runtime          = "python3.13"
+  handler          = "factory.aws.relay.handler"
+  filename         = var.lambda_zip
+  source_code_hash = filebase64sha256(var.lambda_zip)
+  timeout          = 30
+  memory_size      = 256
+  environment {
+    variables = {
+      FACTORY_BUCKET      = aws_s3_bucket.artifacts.bucket
+      FACTORY_FEED        = "s3://${aws_s3_bucket.feed.bucket}"
+      FACTORY_SEAL_SECRET = aws_secretsmanager_secret.seal.arn
+    }
+  }
+  depends_on = [aws_cloudwatch_log_group.relay]
+}
+
+resource "aws_lambda_permission" "relay" {
+  statement_id   = "artifacts"
+  action         = "lambda:InvokeFunction"
+  function_name  = aws_lambda_function.relay.function_name
+  principal      = "s3.amazonaws.com"
+  source_arn     = aws_s3_bucket.artifacts.arn
+  source_account = data.aws_caller_identity.current.account_id
+}
+
+resource "aws_s3_bucket_notification" "transcripts" {
+  bucket = aws_s3_bucket.artifacts.id
+  lambda_function {
+    lambda_function_arn = aws_lambda_function.relay.arn
+    events              = ["s3:ObjectCreated:*"]
+    filter_prefix       = "jobs/"
+    filter_suffix       = ".jsonl"
+  }
+  lambda_function {
+    lambda_function_arn = aws_lambda_function.relay.arn
+    events              = ["s3:ObjectCreated:*"]
+    filter_prefix       = "jobs/"
+    filter_suffix       = ".jsonl.gz"
+  }
+  depends_on = [aws_lambda_permission.relay]
 }
 
 # What wakes the dispatcher: submissions, jobs stopping, and the sweep.

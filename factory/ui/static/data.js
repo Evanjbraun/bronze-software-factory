@@ -27,8 +27,11 @@ export function repos(state) {
   return [...all].sort();
 }
 
+// The status also lists the month's finished tasks, whose cost still counts against the caps.
+const FINISHED = new Set(["done", "cancelled"]);
+
 export function activeTasks(state) {
-  return (state.status?.tasks || []).filter((t) => !state.repo || t.repo === state.repo);
+  return (state.status?.tasks || []).filter((t) => !FINISHED.has(t.task.state) && (!state.repo || t.repo === state.repo));
 }
 
 const buildHistory = memo((events, repo) => {

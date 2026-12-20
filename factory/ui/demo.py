@@ -17,11 +17,12 @@ from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from typing import Any
 
-from factory.dispatch import Step, dispatch
+from factory.dispatch import Step, counts_since, dispatch
 from factory.feed import (
     Storage,
     TaskStatus,
     append_log,
+    compact,
     entries,
     publish,
     read_control,
@@ -147,7 +148,7 @@ class _Due:
 class Demo:
     def __init__(self, feed: Storage, seed: int = 7):
         self.feed, self.rng = feed, random.Random(seed)
-        self.tasks: dict[str, Task] = {}  # active ones, as the task store holds them
+        self.tasks: dict[str, Task] = {}  # as the task store holds them
         self.repos: dict[str, str] = {}
         self.sources: dict[str, str] = {}
         self.prs: dict[str, int] = {}
@@ -185,6 +186,8 @@ class Demo:
             t += timedelta(minutes=10)
         self._stream(end)
         self.publish(end, [])
+        while compact(self.feed, f"{end:%Y-%m-%d}"):
+            pass  # the dispatcher folds three days a run; a month waits on none
         write_prompts(self.feed, self._prompts(end))
 
     def _arrivals(self, start: datetime, end: datetime) -> list[tuple[Any, ...]]:
@@ -283,12 +286,14 @@ class Demo:
         tasks, commands = dispatch(self.tasks, [*events, *due], ctx, trace)
         for command in commands:
             self._carry_out(command, tasks[command.task], now)
+        since = counts_since(now)
         for n, task in list(tasks.items()):
             if task.state == State.DONE:
                 self.merged.add(n)
             if task.state in (State.DONE, State.CANCELLED):
-                del tasks[n]  # finished tasks leave the store, as they do on AWS
                 self.jobs.pop(n, None)
+                if not any(r.finished_at and r.finished_at >= since for r in task.runs):
+                    del tasks[n]  # as on AWS: kept only while their cost counts
         self.tasks = tasks
         return trace
 
@@ -626,7 +631,11 @@ class Demo:
             events: list[Event] = []
             if now >= next_task:
                 repo = self._repo()
-                taken = {t.contract.objective for t in self.tasks.values() if t.contract}
+                taken = {
+                    t.contract.objective
+                    for t in self.tasks.values()
+                    if t.contract and t.state not in (State.DONE, State.CANCELLED)
+                }
                 fresh = [w for w in WORK[repo] if w not in taken] or WORK[repo]
                 events.append(self.submit(now, repo, self.rng.choice(fresh), None))
                 next_task = now + timedelta(seconds=self.rng.uniform(60, 150))

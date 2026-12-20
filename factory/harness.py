@@ -3,7 +3,7 @@
 import json
 import os
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -20,7 +20,7 @@ class HarnessResult:
     text: str = ""  # the agent's final message
     cost_usd: float = 0.0  # at API rates, even when a subscription pays
     error: str = ""
-    raw: str = ""
+    raw: str = ""  # the whole stream: the transcript
 
 
 class Harness(Protocol):
@@ -66,14 +66,20 @@ def worker_env(env: Mapping[str, str]) -> dict[str, str]:
 class ClaudeCode:
     model: str = ""
     executable: str = "claude"
+    on_line: Callable[[str], None] | None = None  # sees each line of the transcript as it comes
 
     @classmethod
-    def from_env(cls, model: str = "", env: Mapping[str, str] = os.environ) -> "ClaudeCode":
+    def from_env(
+        cls,
+        model: str = "",
+        env: Mapping[str, str] = os.environ,
+        on_line: Callable[[str], None] | None = None,
+    ) -> "ClaudeCode":
         auth_mode(env)
         found = shutil.which("claude")
         if not found:
             raise ValueError("the claude CLI isn't on PATH; install Claude Code and sign in")
-        return cls(model=model, executable=found)
+        return cls(model=model, executable=found, on_line=on_line)
 
     def command(self, role: Role, budget_usd: float, commands: tuple[str, ...]) -> list[str]:
         # --restricted ignores user settings, hooks and plugins and keeps file tools inside the
@@ -82,7 +88,8 @@ class ClaudeCode:
             self.executable,
             "-p",
             "--output-format",
-            "json",
+            "stream-json",  # one JSON object per line as the agent works, then the result
+            "--verbose",  # print mode needs it for stream-json
             "--no-session-persistence",
             "--restricted",
             "--strict-mcp-config",
@@ -113,6 +120,7 @@ class ClaudeCode:
             timeout_s=timeout_min * 60,
             stdin=prompt,
             env=worker_env(os.environ),
+            on_line=self.on_line,
         )
         if done.timed_out:
             return HarnessResult("timeout", error=f"stopped after {timeout_min} minutes")
@@ -120,12 +128,9 @@ class ClaudeCode:
 
 
 def parse_output(out: str, err: str) -> HarnessResult:
-    try:
-        data = json.loads(out)
-    except json.JSONDecodeError:
+    data = _result(out)
+    if data is None:
         return HarnessResult("infra", error=(err or out).strip()[-2000:] or "no output", raw=out)
-    if not isinstance(data, dict):
-        return HarnessResult("infra", error="unexpected output", raw=out)
     text = str(data.get("result") or "")
     cost = float(data.get("total_cost_usd") or 0)
     subtype = str(data.get("subtype", ""))
@@ -138,3 +143,19 @@ def parse_output(out: str, err: str) -> HarnessResult:
     if status in (429, 529) or any(sign in error.lower() for sign in _PROVIDER_SIGNS):
         return HarnessResult("provider", text, cost, error, out)
     return HarnessResult("infra", text, cost, error, out)
+
+
+def _result(out: str) -> dict | None:
+    """The stream's closing `result` object. In the older single-object format it's the
+    only line."""
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and data.get("type", "result") == "result":
+            return data
+    return None

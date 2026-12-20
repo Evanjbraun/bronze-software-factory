@@ -16,7 +16,15 @@ from pydantic import field_validator
 
 from factory.contract import acceptance_test_files
 from factory.dispatch import Step, counts_since, dispatch
-from factory.feed import Storage, TaskStatus, entries, publish, read_control, snapshot
+from factory.feed import (
+    Storage,
+    TaskStatus,
+    compact,
+    entries,
+    publish,
+    read_control,
+    snapshot,
+)
 from factory.github.client import GitHub, GitHubError
 from factory.jobs import AGENT_KINDS, Job, JobResult, MergeCheck, lost
 from factory.limits import Limits
@@ -177,6 +185,7 @@ class Orchestrator:
         log = entries(steps, {n: r.repo for n, r in records.items()}, now)
         report = render_report([r.task for r in records.values()], self.limits, now, control)
         publish(self.feed, status, log, report)
+        compact(self.feed, f"{now:%Y-%m-%d}")
         prompts = read_prompts(self.feed)
         fresh = refresh(prompts, (r.repo for r in records.values()), self.host, now, self.say)
         if fresh is not prompts:

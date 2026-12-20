@@ -5,8 +5,12 @@ and the UI and `factory stop` read only these files, so neither depends on a clo
 
     status.json                 the current state, replaced on every dispatcher run
     events/<day>/<time>.jsonl   what each dispatcher run changed; never edited
+    events/<day>.jsonl          a finished day's run files, folded into one
     report.md                   the morning report
     control.json                Stop: no agent run starts while it says stopped
+    prompts.json                each repository's role prompts and their versions
+    live/<job>/<n>.jsonl        a running agent's transcript, a chunk at a time
+    transcripts/<job>.jsonl.gz  a finished agent's whole transcript
 """
 
 import os
@@ -28,12 +32,14 @@ CONTROL = "control.json"
 REPORT = "report.md"
 EVENTS = "events/"
 PROMPTS = "prompts.json"
+COMPACT_DAYS_PER_RUN = 3  # bounds a run's work after the dispatcher has been off for days
 
 
 class Storage(Protocol):
     def read(self, key: str) -> bytes | None: ...  # None when there is no such file
     def write(self, key: str, data: bytes) -> None: ...
     def keys(self, prefix: str) -> list[str]: ...  # sorted
+    def delete(self, key: str) -> None: ...  # nothing happens if there is no such file
 
 
 class Control(Record):
@@ -141,11 +147,49 @@ def append_log(storage: Storage, log: list[Entry], at: datetime) -> None:
 
 def read_log(storage: Storage, day: str = "") -> list[Entry]:
     """Every entry, oldest first; `day` (YYYY-MM-DD) narrows it to one day."""
+    days = [day] if day else sorted({_day(key) for key in storage.keys(EVENTS)})
     out = []
-    for key in storage.keys(f"{EVENTS}{day}"):
-        data = storage.read(key) or b""
+    for d in days:
+        data = read_day(storage, d)
         out += [Entry.model_validate_json(line) for line in data.splitlines() if line.strip()]
     return out
+
+
+def read_day(storage: Storage, day: str) -> bytes:
+    """One day of the log: its folded file once there is one, until then its run files."""
+    whole = storage.read(f"{EVENTS}{day}.jsonl")
+    if whole is not None:
+        return whole  # any run files left beside it are already in it
+    return b"".join(storage.read(key) or b"" for key in storage.keys(f"{EVENTS}{day}/"))
+
+
+def compact(storage: Storage, today: str) -> list[str]:
+    """Folds each finished day's run files into `events/<day>.jsonl`, then deletes them, so
+    reading a day takes one request instead of one per dispatcher run. Returns the days done.
+
+    Only the dispatcher writes the log, and a day's files all exist once the day is over, so a
+    run file still there beside its day's file was folded in before a delete failed."""
+    runs: dict[str, list[str]] = {}
+    folded: set[str] = set()
+    for key in storage.keys(EVENTS):
+        day, rest = _day(key), key[len(EVENTS) :]
+        if "/" in rest:
+            runs.setdefault(day, []).append(key)
+        else:
+            folded.add(day)
+    done = []
+    for day in sorted(d for d in runs if d < today)[:COMPACT_DAYS_PER_RUN]:
+        if day not in folded:
+            whole = b"".join(storage.read(key) or b"" for key in runs[day])
+            storage.write(f"{EVENTS}{day}.jsonl", whole)
+        for key in runs[day]:
+            storage.delete(key)
+        done.append(day)
+    return done
+
+
+def _day(key: str) -> str:
+    return key[len(EVENTS) :][:10]  # events/YYYY-MM-DD...
 
 
 class Folder:
@@ -172,6 +216,17 @@ class Folder:
             except PermissionError:  # Windows refuses while a reader has the file open
                 if attempt == 39:
                     os.unlink(temp)
+                    raise
+                time.sleep(0.025)
+
+    def delete(self, key: str) -> None:
+        path = self._path(key)
+        for attempt in range(40):
+            try:
+                path.unlink(missing_ok=True)
+                return
+            except PermissionError:  # as for write
+                if attempt == 39:
                     raise
                 time.sleep(0.025)
 

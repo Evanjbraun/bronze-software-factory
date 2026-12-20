@@ -25,6 +25,9 @@ class S3Storage:
     def write(self, key: str, data: bytes) -> None:
         self.s3.put_object(Bucket=self.bucket, Key=self.prefix + key, Body=data)
 
+    def delete(self, key: str) -> None:
+        self.s3.delete_object(Bucket=self.bucket, Key=self.prefix + key)
+
     def keys(self, prefix: str) -> list[str]:
         found: list[str] = []
         pages = self.s3.get_paginator("list_objects_v2")

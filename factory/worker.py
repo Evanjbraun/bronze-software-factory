@@ -35,7 +35,7 @@ def run_worker(
     roles: Path,
     logs: Path,
 ) -> RunFinished:
-    """`roles` holds the role prompts; `logs` receives the prompt and the harness output."""
+    """`roles` holds the role prompts; `logs` receives the prompt and the transcript."""
     logs.mkdir(parents=True, exist_ok=True)
     workdir = Path(tempfile.mkdtemp(prefix=f"factory-{launch.run}-")) / "checkout"
     builder = launch.role == Role.BUILDER
@@ -53,7 +53,7 @@ def run_worker(
         result = harness.run(
             launch.role, prompt, workdir, launch.budget_usd, launch.timeout_min, commands
         )
-        (logs / "harness.json").write_text(result.raw or result.error, encoding="utf-8")
+        (logs / "transcript.jsonl").write_text(result.raw or result.error, encoding="utf-8")
         head = (
             git.commit_all(workdir, f"factory: task {task.id}, run {launch.run}") if builder else ""
         )

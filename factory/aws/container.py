@@ -2,12 +2,14 @@
 
 Work jobs clone with a read-only token and revoke it before anything else runs, so the model
 and the code it writes never hold a usable GitHub credential. Publish jobs run no
-model-written code; they sign in as the factory's GitHub App to push.
+model-written code; they sign in as the factory's GitHub App to push. An agent's transcript
+goes to the job's folder as it grows; the relay copies it into the feed.
 """
 
 import os
 import subprocess
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,7 @@ from factory.github.client import API, GitHubApp, GitHubError, request
 from factory.harness import ClaudeCode
 from factory.jobs import AGENT_KINDS, Job, JobResult, publish, work
 from factory.model import Task
+from factory.transcript import LiveTranscript
 from factory.workflow import load_workflow
 
 # git asks this helper for credentials and it answers from the environment, so a token never
@@ -48,11 +51,17 @@ def run_container(env: Mapping[str, str], s3: Any, workdir: Path) -> JobResult:
         os.environ["FACTORY_GIT_TOKEN"] = token
         _clone(_origin(env, job.repo), repo)
         _forget(token)
-        harness = None
+        harness, live = None, None
         if job.kind in AGENT_KINDS:
             model = load_workflow(repo / ".factory/workflow.yml").model
-            harness = ClaudeCode.from_env(model=model, env=env)
-        result = work(job, task, repo, out, harness)
+
+            def put(key: str, body: bytes) -> None:
+                s3.put_object(Bucket=bucket, Key=f"{prefix}/{key}", Body=body)
+
+            live = LiveTranscript(put)
+            harness = ClaudeCode.from_env(model=model, env=env, on_line=live.add)
+        with live or nullcontext():  # the whole transcript is written before the result
+            result = work(job, task, repo, out, harness)
         if result.bundle:
             s3.upload_file(str(out / "run.bundle"), bucket, f"{prefix}/run.bundle")
     s3.put_object(

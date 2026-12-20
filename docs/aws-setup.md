@@ -8,11 +8,12 @@ Its compute, state and secrets live in your AWS account, deployed with Terraform
 | Piece | AWS service | Notes |
 |---|---|---|
 | Dispatcher | Lambda | The only writer of task records. Woken by submissions, jobs stopping, and a 10-minute sweep. |
+| Transcript relay | Lambda | Copies each agent's transcript from its job's sealed folder into the feed, every 10 seconds while it works. |
 | Jobs | ECS Fargate | Builder, reviewer, checks, merge checks and publishing, each in a fresh container. |
 | Task records | DynamoDB | One item per task, saved only over the revision it read. |
 | Ingest path | SQS | Every task source sends a submission here. Permission to send is the approval. |
 | Artifacts | S3 | Job inputs, results and bundles under `jobs/`, kept 30 days. |
-| Feed | S3 | What the UI and `factory status` read: `status.json`, the event log, `report.md`, and `control.json`, the Stop switch. Transcripts move to Glacier Instant Retrieval after 30 days. |
+| Feed | S3 | What the UI and `factory status` read: `status.json`, the event log (each finished day folded into one file), `report.md`, `prompts.json`, agents' transcripts, and `control.json`, the Stop switch. Transcripts move to Glacier Instant Retrieval after 30 days. |
 | UI role | IAM | Reads the feed and can press Stop, nothing else. |
 | Secrets | Secrets Manager | The Anthropic API key, the GitHub App's private key, and the job seal. |
 | Image | ECR | The job image: the factory, git, Python, Node and Claude Code. |
@@ -37,7 +38,7 @@ the repositories the factory may work in.
 ## 2. Deploy
 
 ```
-uv run python scripts/build_lambda.py           # dist/lambda.zip, the dispatcher
+uv run python scripts/build_lambda.py           # dist/lambda.zip: the dispatcher and relay
 cd deploy/aws
 terraform init
 terraform plan -var app_client_id=<client id>

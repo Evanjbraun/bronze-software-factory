@@ -1,4 +1,5 @@
-"""Build the dispatcher's Lambda package: the factory and its dependencies for Linux.
+"""Build the Lambda package, for the dispatcher and the transcript relay: the factory and its
+dependencies for Linux.
 
     uv run python scripts/build_lambda.py    # writes dist/lambda.zip
 

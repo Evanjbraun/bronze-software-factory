@@ -1,6 +1,7 @@
 """The AWS adapters against moto, which fakes AWS in memory. Dummy credentials make sure no
 test can reach a real account."""
 
+import gzip
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,7 @@ from helpers import FakeHarness, contract, implement, sample_repo
 from moto import mock_aws
 
 from factory import git
-from factory.aws import container, handler
+from factory.aws import container, handler, relay
 from factory.aws.feed import S3Storage
 from factory.aws.runner import EcsRunner
 from factory.aws.store import DynamoStore
@@ -221,7 +222,8 @@ def test_the_container_runs_a_check_job_and_writes_its_result(tmp_path, monkeypa
 def test_the_container_uploads_a_builder_s_bundle(tmp_path, monkeypatch):
     origin, task = mirror(tmp_path)
     s3, r = bucket(), runner(StubEcs(), boto3.client("s3"))
-    monkeypatch.setattr(container.ClaudeCode, "from_env", lambda **_: FakeHarness([implement]))
+    harness = lambda **kw: FakeHarness([implement], on_line=kw["on_line"])  # noqa: E731
+    monkeypatch.setattr(container.ClaudeCode, "from_env", harness)
     build = job(sha=task.base_sha)
     prefix = r.prefix(build.id)
     s3.put_object(Bucket=BUCKET, Key=f"{prefix}/job.json", Body=build.model_dump_json())
@@ -230,6 +232,30 @@ def test_the_container_uploads_a_builder_s_bundle(tmp_path, monkeypatch):
     result = container.run_container(env, s3, tmp_path / "work")
     assert result.bundle
     s3.head_object(Bucket=BUCKET, Key=f"{prefix}/run.bundle")
+    whole = s3.get_object(Bucket=BUCKET, Key=f"{prefix}/transcript.jsonl.gz")["Body"].read()
+    chunk = s3.get_object(Bucket=BUCKET, Key=f"{prefix}/live/00000000.jsonl")["Body"].read()
+    assert gzip.decompress(whole) == chunk and chunk.count(b"\n") == 2
+
+
+def test_the_relay_copies_only_sealed_transcript_files_into_the_feed():
+    s3, r = bucket(), runner(StubEcs(), boto3.client("s3"))
+    s3.create_bucket(Bucket="feed")
+    prefix = r.prefix("t1-builder-1")
+    forged = "jobs/t1-builder-2-" + "0" * 32
+    keys = [f"{prefix}/live/00000000.jsonl", f"{prefix}/transcript.jsonl.gz"]
+    for key in [*keys, f"{prefix}/result.json", f"{forged}/live/00000000.jsonl"]:
+        s3.put_object(Bucket=BUCKET, Key=key, Body=b"{}")
+    keys += [f"{prefix}/result.json", f"{forged}/live/00000000.jsonl"]
+    event = {"Records": [{"s3": {"bucket": {"name": BUCKET}, "object": {"key": k}}} for k in keys]}
+    event["Records"].append({"s3": {"bucket": {"name": "other"}, "object": {"key": keys[0]}}})
+    copied = relay.relay(event, s3, b"secret", BUCKET, "s3://feed/factory")
+    assert copied == [
+        "factory/live/t1-builder-1/00000000.jsonl",
+        "factory/transcripts/t1-builder-1.jsonl.gz",
+    ]
+    assert open_storage("s3://feed/factory").keys("") == [
+        k.removeprefix("factory/") for k in copied
+    ]
 
 
 def mirror(tmp_path: Path) -> tuple[Path, Task]:
@@ -288,3 +314,5 @@ def test_the_s3_feed_reads_writes_and_lists_under_its_prefix():
     assert feed.read("status.json") == b"{}"
     assert feed.keys("") == ["events/2027-01-04/a.jsonl", "status.json"]
     assert s3.get_object(Bucket=BUCKET, Key="feed/status.json")["Body"].read() == b"{}"
+    feed.delete("events/2027-01-04/a.jsonl")
+    assert feed.keys("") == ["status.json"]

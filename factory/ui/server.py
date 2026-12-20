@@ -20,11 +20,11 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from factory.feed import (
-    EVENTS,
     PROMPTS,
     Control,
     Storage,
     read_control,
+    read_day,
     write_control,
 )
 
@@ -113,10 +113,7 @@ class Api:
         return control.model_dump(mode="json")
 
     def _read_day(self, day: str) -> list[Any]:
-        out: list[Any] = []
-        for key in self.feed.keys(f"{EVENTS}{day}/"):
-            out += _lines(self.feed.read(key) or b"")
-        return out
+        return _lines(read_day(self.feed, day))
 
 
 def _lines(data: bytes) -> list[Any]:
