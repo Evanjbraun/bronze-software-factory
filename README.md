@@ -48,10 +48,13 @@ uv run factory run issue.md --repo path/to/repo   # run one task until it needs 
 uv run factory aws submit issue.md --repo owner/name   # send a task to the AWS factory
 uv run factory status                 # is the factory running? its morning report
 uv run factory stop --reason "..."    # start no new agent runs; `factory resume` undoes it
+uv run factory ui                     # the control center, in your browser
+uv run factory ui --demo              # the same, on a month of invented work
 ```
 
-`status`, `stop` and `resume` read the factory's feed from `FACTORY_FEED` (the `feed`
-Terraform output) or `--feed`.
+`status`, `stop`, `resume` and `ui` read the factory's feed from `FACTORY_FEED` (the `feed`
+Terraform output) or `--feed`. The control center runs on this machine only and reads
+nothing but the feed; the only thing it can change is the Stop switch.
 
 `factory run` uses the Claude Code CLI you're signed in to. `FACTORY_MODEL_AUTH` picks how
 it's paid for: `subscription` (the default) uses your plan, and refuses to run while

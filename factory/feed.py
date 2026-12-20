@@ -11,6 +11,7 @@ and the UI and `factory stop` read only these files, so neither depends on a clo
 
 import os
 import tempfile
+import time
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -20,7 +21,7 @@ from typing import Protocol
 from factory.dispatch import Step, breaker_open, month_start, open_prs, spent
 from factory.jobs import Job
 from factory.limits import Limits
-from factory.model import AnyCommand, AnyEvent, Record, State, Task
+from factory.model import AnyCommand, AnyEvent, Record, Run, State, Task
 
 STATUS = "status.json"
 CONTROL = "control.json"
@@ -51,6 +52,7 @@ class Entry(Record):
     after: State
     reason: str = ""
     commands: tuple[AnyCommand, ...] = ()
+    run: Run | None = None  # the run this event started, finished or ended
 
 
 class TaskStatus(Record):
@@ -58,6 +60,7 @@ class TaskStatus(Record):
     repo: str
     source: str = ""
     jobs: tuple[Job, ...] = ()  # launched, results not yet read
+    pr_url: str = ""
 
 
 class Status(Record):
@@ -112,18 +115,27 @@ def entries(steps: list[Step], repos: dict[str, str], now: datetime) -> list[Ent
                 "after": s.after.state,
                 "reason": s.after.reason,
                 "commands": tuple(s.commands),
+                "run": _changed_run(s.before, s.after),
             }
         )
         for s in steps
     ]
 
 
+def _changed_run(before: Task, after: Task) -> Run | None:
+    return next((r for r in after.runs if r not in before.runs), None)
+
+
 def publish(storage: Storage, status: Status, log: list[Entry], report: str) -> None:
-    if log:  # a new file per run: object stores can't append
-        key = f"{EVENTS}{status.at:%Y-%m-%d/%H%M%S%f}-{uuid.uuid4().hex[:6]}.jsonl"
-        storage.write(key, "".join(e.model_dump_json() + "\n" for e in log).encode())
+    append_log(storage, log, status.at)
     storage.write(REPORT, report.encode())
     storage.write(STATUS, status.model_dump_json().encode())
+
+
+def append_log(storage: Storage, log: list[Entry], at: datetime) -> None:
+    if log:  # a new file per run: object stores can't append
+        key = f"{EVENTS}{at:%Y-%m-%d/%H%M%S%f}-{uuid.uuid4().hex[:6]}.jsonl"
+        storage.write(key, "".join(e.model_dump_json() + "\n" for e in log).encode())
 
 
 def read_log(storage: Storage, day: str = "") -> list[Entry]:
@@ -152,14 +164,24 @@ class Folder:
         fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.replace(temp, path)
+        for attempt in range(40):
+            try:
+                os.replace(temp, path)
+                return
+            except PermissionError:  # Windows refuses while a reader has the file open
+                if attempt == 39:
+                    os.unlink(temp)
+                    raise
+                time.sleep(0.025)
 
     def keys(self, prefix: str) -> list[str]:
-        if not self.root.is_dir():
+        # Search only the folder the prefix names, not the whole feed.
+        base = self._path(prefix.rpartition("/")[0]) if "/" in prefix else self.root
+        if not base.is_dir():
             return []
         found = (
             p.relative_to(self.root).as_posix()
-            for p in self.root.rglob("*")
+            for p in base.rglob("*")
             if p.is_file() and not p.name.startswith(".tmp-")
         )
         return sorted(k for k in found if k.startswith(prefix))

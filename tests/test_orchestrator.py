@@ -370,6 +370,7 @@ def test_each_run_publishes_the_status_and_logs_what_changed():
         ("start", State.READY, State.RUNNING),
     ]
     assert log[-1].repo == REPO and [c.kind for c in log[-1].commands] == ["launch_run"]
+    assert log[-1].run is not None and log[-1].run.role == "builder" and log[0].run is None
     w.run()
     assert len(w.feed.keys("events/")) == 1  # nothing changed, nothing logged
 

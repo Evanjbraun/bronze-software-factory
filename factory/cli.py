@@ -5,13 +5,21 @@ import getpass
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import fields
+from dataclasses import asdict, fields
 from datetime import UTC, datetime
 from pathlib import Path
 
 from factory import kit
 from factory.contract import parse_issue, readiness_problems
-from factory.feed import REPORT, Control, open_storage, read_control, read_status, write_control
+from factory.feed import (
+    REPORT,
+    Control,
+    Folder,
+    open_storage,
+    read_control,
+    read_status,
+    write_control,
+)
 from factory.harness import ClaudeCode
 from factory.limits import Limits, env_name, load_limits
 from factory.local import run_local
@@ -39,7 +47,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     stop.add_argument("--reason", default="")
     resume = commands.add_parser("resume", help="let the factory start agent runs again")
     status = commands.add_parser("status", help="show whether the factory runs, and its report")
-    for command in (stop, resume, status):
+    ui = commands.add_parser("ui", help="open the control center in your browser")
+    ui.add_argument("--port", type=int, default=8765)
+    ui.add_argument(
+        "--demo", action="store_true", help="a month of invented work; nothing connected"
+    )
+    ui.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
+    for command in (stop, resume, status, ui):
         command.add_argument("--feed", default="", help="s3://bucket or a folder; FACTORY_FEED")
     _aws_parser(commands)
     args = parser.parse_args(argv)
@@ -59,6 +73,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _control(args, os.environ)
             case "status":
                 return _status(args.feed or os.environ.get("FACTORY_FEED", ""))
+            case "ui":
+                return _ui(args, os.environ)
             case _:
                 return _contract(Path(args.file), Path(args.policy))
     except ValueError as e:
@@ -141,6 +157,48 @@ def _status(url: str) -> int:
     print(f"Last dispatcher run: {status.at:%Y-%m-%d %H:%M} UTC, {age} min ago.\n")
     print((feed.read(REPORT) or b"").decode())
     return 0
+
+
+def _ui(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    from factory.ui.server import Api, serve
+
+    meta = {"version": _version(), "limit_defaults": asdict(Limits())}
+    if not args.demo:
+        url = args.feed or env.get("FACTORY_FEED", "")
+        kind = "s3" if url.startswith("s3://") else "folder"
+        api = Api(open_storage(url), lambda: _who(url), {**meta, "feed": url, "feed_kind": kind})
+        serve(api, args.port, not args.no_browser)
+        return 0
+    import shutil
+    import tempfile
+    import threading
+
+    from factory.ui.demo import build
+
+    root = Path(tempfile.mkdtemp(prefix="factory-demo-"))
+    stop = threading.Event()
+    try:
+        feed = Folder(root)
+        print("Building a month of demo history...", flush=True)
+        live = threading.Thread(target=build(feed).run_live, args=(stop,), daemon=True)
+        live.start()
+        demo = {**meta, "demo": True, "feed": "demo: a temporary folder", "feed_kind": "folder"}
+        serve(Api(feed, getpass.getuser, demo), args.port, not args.no_browser)
+        stop.set()
+        live.join(timeout=10)
+    finally:
+        stop.set()
+        shutil.rmtree(root, ignore_errors=True)
+    return 0
+
+
+def _version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("bronze-software-factory")
+    except PackageNotFoundError:
+        return "dev"
 
 
 def _who(url: str) -> str:
