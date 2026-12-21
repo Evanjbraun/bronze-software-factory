@@ -59,6 +59,7 @@ def frozen(changes: Sequence[Change], frozen_tests: tuple[str, ...]) -> GateResu
 def erosion(changes: Sequence[Change], policy: Policy) -> GateResult:
     added = removed = 0
     skips: list[str] = []
+    moved = [f"{c.previous_path} to {c.path}" for c in changes if _leaves_tests(c, policy)]
     for c in changes:
         plus, minus = _changed(c.patch, "+"), _changed(c.patch, "-")
         if matches(c.path, policy.test_files) or matches(c.previous_path, policy.test_files):
@@ -74,7 +75,20 @@ def erosion(changes: Sequence[Change], policy: Policy) -> GateResult:
         problems.append("adds skip markers: " + "; ".join(skips[:3]))
     if problems:
         return GateResult(name="test_erosion", status="fail", message="; ".join(problems))
+    if moved:  # a rename shows no removed lines, but the runner may no longer find its tests
+        message = "renames test files so they may no longer run: " + "; ".join(moved[:3])
+        return GateResult(name="test_erosion", status="flag", message=message)
     return GateResult(name="test_erosion", status="pass")
+
+
+def _leaves_tests(c: Change, policy: Policy) -> bool:
+    if not c.previous_path or not matches(c.previous_path, policy.test_files):
+        return False
+    if not matches(c.path, policy.test_files):
+        return True
+    # Still under a test folder, but no longer named like a test file.
+    names = tuple(p for p in policy.test_files if "/" not in p.removeprefix("**/"))
+    return matches(c.previous_path, names) and not matches(c.path, names)
 
 
 def dependencies(changes: Sequence[Change], policy: Policy) -> GateResult:

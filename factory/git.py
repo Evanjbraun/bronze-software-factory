@@ -70,14 +70,20 @@ def exists_at(repo: Path, sha: str, path: str) -> bool:
     return True
 
 
+# Whatever the machine's git config says: no external diff tool, colour, text conversion or
+# submodule log, so the patches match --name-status and read the same everywhere.
+PLAIN = ("--no-ext-diff", "--no-color", "--no-textconv", "--submodule=short")
+
+
 def diff(repo: Path, base: str, head: str) -> str:
-    return git(repo, "diff", "--find-renames", base, head)
+    return git(repo, "diff", *PLAIN, "--find-renames", base, head)
 
 
 def changes(repo: Path, base: str, head: str) -> list[Change]:
     """One Change per file, with its patch, from `git diff`."""
     # Patch headers quote unusual paths; -z name-status gives them verbatim, in patch order.
-    fields = git(repo, "diff", "--find-renames", "--name-status", "-z", base, head).split("\0")
+    names = git(repo, "diff", *PLAIN, "--find-renames", "--name-status", "-z", base, head)
+    fields = names.split("\0")
     paths: list[tuple[str, str]] = []  # (path, previous path)
     i = 0
     while i < len(fields) - 1:  # the output ends with a NUL

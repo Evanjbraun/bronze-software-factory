@@ -4,6 +4,7 @@ gets its own clone, as each runs on its own machine."""
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from helpers import FakeHarness, implement, sample_repo
 
 from factory import git
@@ -108,7 +109,16 @@ def test_a_merge_check_reports_a_conflict(tmp_path):
     (repo / "sample/text.py").write_text("# the feature\n")
     head = git.commit_all(repo, "feature")
     result = work(job("merge-check", head, base=base), task, repo, tmp_path / "out")
-    assert result.merge_check is not None and result.merge_check.failing == ("merge conflict",)
+    assert result.merge_check is not None
+    assert result.merge_check.failing == ("merge conflict in sample/text.py",)
+
+
+def test_a_merge_check_that_cant_find_the_commit_dies_instead_of_blaming_the_change(tmp_path):
+    origin, task = setup(tmp_path)
+    repo = clone(tmp_path, origin, "work")
+    missing = "0" * 40
+    with pytest.raises(RuntimeError):
+        work(job("merge-check", missing, base=task.base_sha), task, repo, tmp_path / "out")
 
 
 def test_a_reviewer_reads_the_diff_and_returns_findings(tmp_path):
@@ -123,3 +133,14 @@ def test_a_reviewer_reads_the_diff_and_returns_findings(tmp_path):
     assert isinstance(finished, RunFinished) and finished.outcome == Outcome.SUCCEEDED
     assert "+    plain = unicodedata.normalize" in harness.prompts[0][1]
     assert not result.bundle and JobResult.model_validate_json(result.model_dump_json()) == result
+
+
+def test_diffs_ignore_the_machine_s_git_config(tmp_path):
+    repo = sample_repo(tmp_path)
+    base = git.rev(repo)
+    git.git(repo, "config", "diff.external", "false")  # as a tool such as difftastic sets
+    git.git(repo, "config", "color.diff", "always")
+    (repo / "sample/text.py").write_text("# changed\n")
+    head = git.commit_all(repo, "change")
+    [change] = git.changes(repo, base, head)
+    assert change.path == "sample/text.py" and "+# changed" in change.patch

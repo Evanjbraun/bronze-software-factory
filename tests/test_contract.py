@@ -109,6 +109,13 @@ def test_finds_the_test_files_the_checks_name():
     assert acceptance_test_files(contract, Policy()) == ("tests/test_webhooks.py",)
 
 
+def test_test_files_are_named_as_git_names_them():
+    contract = parse_issue(BODY).model_copy(
+        update={"acceptance": (Criterion(text="x", check="python -m pytest ./tests/test_a.py"),)}
+    )
+    assert acceptance_test_files(contract, Policy()) == ("tests/test_a.py",)
+
+
 @given(
     st.lists(
         st.tuples(st.sampled_from([*FIELDS, "Other"]), st.text()),

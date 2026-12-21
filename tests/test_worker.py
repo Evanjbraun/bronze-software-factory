@@ -51,6 +51,9 @@ def test_reviewer_findings_are_validated():
     assert event.outcome == Outcome.SUCCEEDED and event.findings[0].issue == "naming"
     bad = '{"findings": [{"severity": "urgent"}]}'
     assert to_event(launch(Role.REVIEWER), HarnessResult("ok", bad), "").outcome == Outcome.FAILED
+    extra = '{"findings": [{"severity": "note", "location": "a", "issue": "b", "fix": "c"}]}'
+    event = to_event(launch(Role.REVIEWER), HarnessResult("ok", extra), "")
+    assert event.outcome == Outcome.SUCCEEDED and event.findings[0].issue == "b"
 
 
 def test_harness_failures_map_to_outcomes():

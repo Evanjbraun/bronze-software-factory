@@ -36,9 +36,12 @@ def merge_check(
     try:
         try:
             git.git(workdir, *git.IDENTITY, "merge", "--no-edit", "--no-ff", sha)
-        except RuntimeError:
-            log.write_text(f"{sha} doesn't merge cleanly into {base}\n", encoding="utf-8")
-            return ("merge conflict",)
+        except RuntimeError as e:
+            conflicted = git.git(workdir, "diff", "--name-only", "--diff-filter=U").split()
+            if not conflicted:
+                raise  # not the change's fault, such as a missing commit: the job dies
+            log.write_text(f"{sha} doesn't merge cleanly into {base}\n{e}\n", encoding="utf-8")
+            return ("merge conflict in " + ", ".join(conflicted[:5]),)
         merged = git.rev(workdir)
     finally:
         git.remove_worktree(repo, workdir)

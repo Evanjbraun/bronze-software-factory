@@ -138,13 +138,20 @@ def _to_event(launch: LaunchRun, result: HarnessResult, head: str) -> RunFinishe
         return _finished(launch, outcome, result.cost_usd, str(data.get("summary", "")), head)
     data = last_json(result.text, "findings")
     try:
-        findings = tuple(Finding.model_validate(f) for f in data["findings"]) if data else None
+        findings = tuple(_finding(f) for f in data["findings"]) if data else None
     except (ValidationError, TypeError):
         findings = None
     if findings is None:
         summary = "the reviewer ended without a valid findings line"
         return _finished(launch, Outcome.FAILED, result.cost_usd, summary)
     return _finished(launch, Outcome.SUCCEEDED, result.cost_usd, findings=findings)
+
+
+def _finding(raw: object) -> Finding:
+    """A finding, ignoring keys a reviewer added beyond the format."""
+    if isinstance(raw, dict):
+        raw = {k: v for k, v in raw.items() if k in Finding.model_fields}
+    return Finding.model_validate(raw)
 
 
 def _finished(

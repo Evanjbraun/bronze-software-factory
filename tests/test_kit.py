@@ -51,6 +51,16 @@ def test_doctor_passes_a_ready_repository(tmp_path):
     assert set(statuses(ready_repo(tmp_path)).values()) == {"pass"}
 
 
+def test_doctor_reads_a_task_form_with_text_blocks(tmp_path):
+    root = ready_repo(tmp_path)
+    form = root / ".github/ISSUE_TEMPLATE/factory-task.yml"
+    text = form.read_text(encoding="utf-8")
+    intro = "body:\n  - type: markdown\n    attributes:\n      value: Describe one task.\n"
+    form.write_text(text.replace("body:\n", intro, 1), encoding="utf-8")
+    assert "type: markdown" in form.read_text(encoding="utf-8")
+    assert statuses(root)["Task form"] == "pass"
+
+
 def test_doctor_names_what_an_empty_repository_lacks(tmp_path):
     failing = {name for name, status in statuses(tmp_path).items() if status == "fail"}
     assert failing == {

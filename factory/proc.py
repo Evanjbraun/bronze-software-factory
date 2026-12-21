@@ -4,9 +4,14 @@ import os
 import signal
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
+
+DRAIN_S = 10  # how long to wait for the rest of the output once the process has ended
 
 
 @dataclass(frozen=True)
@@ -26,9 +31,14 @@ def run(
     on_line: Callable[[str], None] | None = None,
 ) -> Completed:
     """A string runs through the shell; a sequence runs directly. `on_line` sees each line of
-    output as it's written, without its line ending."""
+    output as it's written, without its line ending.
+
+    The deadline holds even when the process never reads its input, or leaves something
+    behind that keeps its output open: threads do the writing and reading, and the run
+    waits only on the process itself."""
     windows = os.name == "nt"
-    with subprocess.Popen(
+    # Not `with Popen`: closing a pipe that an escaped process still holds would wait on it.
+    process = subprocess.Popen(
         command,
         cwd=cwd,
         env=None if env is None else dict(env),
@@ -42,42 +52,31 @@ def run(
         # its own process group, so a timeout can kill everything it started
         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0,
         start_new_session=not windows,
-    ) as process:
-        if on_line is not None:
-            return _streamed(process, stdin, timeout_s, on_line)
-        try:
-            out, err = process.communicate(stdin, timeout=timeout_s)
-            return Completed(process.returncode, out, err, timed_out=False)
-        except subprocess.TimeoutExpired:
-            _kill_tree(process.pid)
-            out, err = process.communicate()
-            return Completed(process.returncode, out, err, timed_out=True)
-
-
-def _streamed(
-    process: subprocess.Popen[str], stdin: str, timeout_s: float, on_line: Callable[[str], None]
-) -> Completed:
+    )
     feed, stdout, stderr = process.stdin, process.stdout, process.stderr
     assert feed is not None and stdout is not None and stderr is not None
     out: list[str] = []
     err: list[str] = []
 
-    def pump() -> None:
-        for line in stdout:
-            out.append(line)
-            on_line(line.rstrip("\r\n"))
+    def pump(stream: IO[str], into: list[str], each: Callable[[str], None] | None) -> None:
+        for line in stream:
+            into.append(line)
+            if each is not None:
+                each(line.rstrip("\r\n"))
+
+    def write() -> None:
+        # It may exit, or be killed, before reading everything; its exit says why.
+        with suppress(OSError, ValueError):
+            feed.write(stdin)
+        with suppress(OSError, ValueError):
+            feed.close()
 
     readers = [
-        threading.Thread(target=pump, daemon=True),
-        threading.Thread(target=lambda: err.append(stderr.read()), daemon=True),
+        threading.Thread(target=pump, args=(stdout, out, on_line), daemon=True),
+        threading.Thread(target=pump, args=(stderr, err, None), daemon=True),
     ]
-    for reader in readers:
-        reader.start()
-    try:
-        feed.write(stdin)
-        feed.close()
-    except (BrokenPipeError, OSError):
-        pass  # it exited before reading everything; its exit code says why
+    for thread in (*readers, threading.Thread(target=write, daemon=True)):
+        thread.start()
     timed_out = False
     try:
         process.wait(timeout=timeout_s)
@@ -85,8 +84,12 @@ def _streamed(
         _kill_tree(process.pid)
         process.wait()
         timed_out = True
-    for reader in readers:
-        reader.join(timeout=10)  # a process that escaped the kill may hold the pipe open
+    drained = time.monotonic() + DRAIN_S
+    for reader, stream in zip(readers, (stdout, stderr), strict=True):
+        # Something it left running, or that escaped the kill, may hold the pipe open.
+        reader.join(timeout=max(0.0, drained - time.monotonic()))
+        if not reader.is_alive():
+            stream.close()
     return Completed(process.returncode, "".join(out), "".join(err), timed_out)
 
 

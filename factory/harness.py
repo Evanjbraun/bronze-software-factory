@@ -36,7 +36,9 @@ class Harness(Protocol):
 
 
 # Variables that tie a process to a parent Claude Code session. Workers start fresh.
-_KEEP = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"}
+# Settings, not ties to a parent session. Git for Windows' bash in an unusual place needs
+# the last one.
+_KEEP = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH"}
 _PROVIDER_SIGNS = ("usage limit", "rate limit", "rate_limit", "overloaded", "credit balance")
 
 
@@ -123,7 +125,10 @@ class ClaudeCode:
             on_line=self.on_line,
         )
         if done.timed_out:
-            return HarnessResult("timeout", error=f"stopped after {timeout_min} minutes")
+            # Killed before it reported a cost: count its whole budget, the most it could
+            # have spent, and keep what it wrote as the transcript.
+            error = f"stopped after {timeout_min} minutes"
+            return HarnessResult("timeout", cost_usd=budget_usd, error=error, raw=done.out)
         return parse_output(done.out, done.err)
 
 

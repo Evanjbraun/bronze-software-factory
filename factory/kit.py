@@ -131,7 +131,11 @@ def _task_form(root: Path) -> Check:
         return Check("Task form", "fail", f"{path.relative_to(root).as_posix()} is missing")
     try:
         form = yaml.safe_load(path.read_text(encoding="utf-8"))
-        labels = {item["attributes"]["label"].lower() for item in form["body"]}
+        labels = {
+            item["attributes"]["label"].lower()
+            for item in form["body"]
+            if item.get("type") != "markdown"  # text shown on the form, not a field
+        }
     except (yaml.YAMLError, KeyError, TypeError) as e:
         return Check("Task form", "fail", f"can't read its fields: {e}")
     problems = []

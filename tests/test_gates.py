@@ -71,6 +71,14 @@ def test_dropping_tests_fails_but_renaming_them_doesnt():
     assert statuses(renamed)["test_erosion"] == "pass"
 
 
+def test_renaming_a_test_file_so_it_may_not_run_is_flagged():
+    for path in ("tests/x_cases.py", "lib/x.py"):
+        moved = [Change(path=path, previous_path="tests/test_x.py", patch="")]
+        assert statuses(moved)["test_erosion"] == "flag", path
+    kept = [Change(path="tests/test_y.py", previous_path="tests/test_x.py", patch="")]
+    assert statuses(kept)["test_erosion"] == "pass"
+
+
 def test_adding_a_skip_marker_fails():
     changes = [Change(path="tests/test_x.py", patch=patch("+@pytest.mark.skip", " def test_a():"))]
     gate = next(g for g in evaluate(changes, POLICY) if g.name == "test_erosion")

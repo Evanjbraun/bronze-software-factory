@@ -1,4 +1,6 @@
 import json
+import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -102,6 +104,29 @@ def test_a_streamed_timeout_kills_the_whole_process_tree(tmp_path: Path):
     started = time.monotonic()
     done = proc.run([sys.executable, "-c", child], tmp_path, timeout_s=2, on_line=print)
     assert done.timed_out and time.monotonic() - started < 20
+
+
+def test_the_deadline_holds_when_the_process_never_reads_its_input(tmp_path: Path):
+    started = time.monotonic()
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+    done = proc.run(sleeper, tmp_path, timeout_s=2, stdin="x" * 1_000_000)
+    assert done.timed_out and time.monotonic() - started < 15
+
+
+def test_output_a_leftover_process_holds_open_doesnt_hold_the_run(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(proc, "DRAIN_S", 1)
+    leftover = "import time; time.sleep(30)"
+    parent = (
+        "import subprocess, sys\n"
+        f"child = subprocess.Popen([sys.executable, '-c', {leftover!r}], stdout=sys.stdout)\n"
+        "print(child.pid, flush=True)"
+    )
+    started = time.monotonic()
+    done = proc.run([sys.executable, "-c", parent], tmp_path, timeout_s=20)
+    try:
+        assert done.code == 0 and not done.timed_out and time.monotonic() - started < 10
+    finally:
+        os.kill(int(done.out.split()[0]), signal.SIGTERM)
 
 
 def test_a_timeout_kills_the_whole_process_tree(tmp_path: Path):

@@ -1,5 +1,6 @@
 """Task contracts: read from a GitHub issue-form body and checked for readiness."""
 
+import posixpath
 import re
 
 from factory.model import Contract, Criterion
@@ -59,7 +60,8 @@ def acceptance_test_files(contract: Contract, policy: Policy) -> tuple[str, ...]
     found = []
     for criterion in contract.acceptance:
         for token in criterion.check.split():
-            path = token.strip("'\"").split("::")[0]
+            # As git names it, so the frozen-tests gate compares like with like.
+            path = posixpath.normpath(token.strip("'\"").split("::")[0].replace("\\", "/"))
             if matches(path, policy.test_files) and path not in found:
                 found.append(path)
     return tuple(found)
