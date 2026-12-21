@@ -69,7 +69,7 @@ export function render(el, st, route) {
 
 // How each version of a role's prompt did: runs that reached an agent outcome, the share that
 // succeeded, and their average cost. Runs record the commit of the prompt they ran with.
-const SETUP = new Set(["infra", "provider", "cancelled"]);
+const SETUP = new Set(["infra_error", "provider_error", "cancelled"]); // not the prompt's doing
 
 function versionResults(st, repo, role) {
   const out = new Map();

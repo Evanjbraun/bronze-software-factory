@@ -24,12 +24,15 @@ from factory.feed import (
     Control,
     Storage,
     read_control,
-    read_day,
+    read_day_folded,
     write_control,
 )
 
 STATIC = Path(__file__).parent / "static"
 MAX_DAYS = 90
+# Live transcript chunks kept in memory: written once, in all but a retried write, and the
+# finished run's whole transcript replaces them.
+MAX_CHUNKS = 20_000
 SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,200}$")
 HEADERS = {
     "Content-Security-Policy": (
@@ -49,6 +52,7 @@ class Api:
     def __init__(self, feed: Storage, who: Callable[[], str], meta: dict[str, Any]):
         self.feed, self.who, self.meta = feed, who, meta
         self._days: dict[str, list[Any]] = {}
+        self._chunks: dict[str, list[Any]] = {}
         self._lock = threading.Lock()
 
     def status(self) -> dict[str, Any]:
@@ -81,8 +85,11 @@ class Api:
             with self._lock:
                 cached = self._days.get(day)
             if cached is None:
-                cached = self._read_day(day)
-                if day != today.isoformat():  # yesterday and before never change
+                data, folded = read_day_folded(self.feed, day)
+                cached = _lines(data)
+                # A folded day never changes. Until it's folded, yesterday may still gain a
+                # run file the dispatcher wrote by its own clock; older days are done.
+                if folded or back >= 2:
                     with self._lock:
                         self._days[day] = cached
             out += cached
@@ -96,7 +103,18 @@ class Api:
             return _lines(gzip.decompress(whole))
         out: list[Any] = []
         for key in self.feed.keys(f"live/{job}/"):
-            out += _lines(self.feed.read(key) or b"")
+            with self._lock:
+                lines = self._chunks.get(key)
+            if lines is None:
+                data = self.feed.read(key)
+                if data is None:
+                    continue
+                lines = _lines(data)
+                with self._lock:
+                    if len(self._chunks) >= MAX_CHUNKS:
+                        self._chunks.clear()
+                    self._chunks[key] = lines
+            out += lines
         return out
 
     def prompts(self) -> Any:
@@ -112,19 +130,31 @@ class Api:
         write_control(self.feed, control)
         return control.model_dump(mode="json")
 
-    def _read_day(self, day: str) -> list[Any]:
-        return _lines(read_day(self.feed, day))
-
 
 def _lines(data: bytes) -> list[Any]:
-    return [json.loads(line) for line in data.splitlines() if line.strip()]
+    """Each line that is a JSON object. A process killed mid-write leaves half a line, and
+    a harness may print a warning that isn't JSON; neither should hide the rest."""
+    out = []
+    for line in data.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            out.append(value)
+    return out
 
 
 def _latest(lines: list[Any]) -> str:
     for line in reversed(lines):
-        for part in reversed(line.get("message", {}).get("content", []) or []):
+        message = line.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for part in reversed(content if isinstance(content, list) else []):
+            if not isinstance(part, dict):
+                continue
             if part.get("type") == "tool_use":
-                args = part.get("input", {})
+                args = part.get("input")
+                args = args if isinstance(args, dict) else {}
                 arg = args.get("command") or args.get("file_path") or args.get("pattern") or ""
                 return f"{part.get('name', '')} {arg}"[:120]
             if part.get("type") == "text":
@@ -165,6 +195,8 @@ def handler_for(api: Api, port: int) -> type[BaseHTTPRequestHandler]:
                         self._error(404, "not found")
             except ValueError as e:
                 self._error(400, str(e))
+            except Exception as e:  # the feed unreachable or holding something unexpected
+                self._error(500, f"{type(e).__name__}: {e}")
 
         def do_POST(self) -> None:
             if not self._trusted_host():
@@ -188,6 +220,8 @@ def handler_for(api: Api, port: int) -> type[BaseHTTPRequestHandler]:
                 self._json(api.control(body if isinstance(body, dict) else {}))
             except ValueError as e:
                 self._error(400, str(e))
+            except Exception as e:
+                self._error(500, f"{type(e).__name__}: {e}")
 
         def log_message(self, format: str, *args: Any) -> None:
             pass  # quiet; errors reach the page

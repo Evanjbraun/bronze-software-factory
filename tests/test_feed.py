@@ -117,3 +117,16 @@ def write_or_default() -> Control:
     feed = MemoryStorage()
     write_control(feed, Control(stopped=True, by="maintainer", at=NOW))
     return read_control(feed)
+
+
+def test_a_day_folded_while_it_is_being_read_reads_whole():
+    class FoldsWhileListing(MemoryStorage):
+        def keys(self, prefix: str) -> list[str]:
+            listed = super().keys(prefix)
+            if prefix == "events/2027-01-03/":
+                compact(self, "2027-01-04")  # the dispatcher, between listing and reading
+            return listed
+
+    feed = FoldsWhileListing()
+    logged(feed, "2027-01-03", "a", "b", "c")
+    assert read_day(feed, "2027-01-03") == b"2027-01-03 a\n2027-01-03 b\n2027-01-03 c\n"

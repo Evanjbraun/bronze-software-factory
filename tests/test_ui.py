@@ -95,3 +95,17 @@ def test_the_server_answers_only_its_own_name_and_writes_only_from_its_page(serv
     ours = {"X-Factory-UI": "1", "Origin": f"http://127.0.0.1:{port}"}
     assert call(port, "POST", "/api/control", body=stop, **ours)[0] == 200
     assert read_control(feed).stopped
+
+
+def test_a_cut_off_transcript_line_doesnt_hide_the_rest(tmp_path):
+    feed = Folder(tmp_path / "feed")
+    Demo(feed).history(NOW, days=1)
+    api = Api(feed, lambda: "maintainer", {})
+    job = next(iter(api.status()["meta"]["activity"]))
+    last = feed.keys(f"live/{job}/")[-1]
+    whole = feed.read(last) or b""
+    feed.write(
+        last, whole + b'{"type": "assistant", "message": {"content": "plain"}}\n{"type": "ass'
+    )
+    assert api.status()["meta"]["activity"][job]  # the last whole line still says what it did
+    assert all(isinstance(line, dict) for line in api.transcript(job))

@@ -157,10 +157,20 @@ def read_log(storage: Storage, day: str = "") -> list[Entry]:
 
 def read_day(storage: Storage, day: str) -> bytes:
     """One day of the log: its folded file once there is one, until then its run files."""
+    return read_day_folded(storage, day)[0]
+
+
+def read_day_folded(storage: Storage, day: str) -> tuple[bytes, bool]:
+    """One day of the log, and whether it came from the folded file, which never changes."""
     whole = storage.read(f"{EVENTS}{day}.jsonl")
     if whole is not None:
-        return whole  # any run files left beside it are already in it
-    return b"".join(storage.read(key) or b"" for key in storage.keys(f"{EVENTS}{day}/"))
+        return whole, True  # any run files left beside it are already in it
+    parts = [storage.read(key) for key in storage.keys(f"{EVENTS}{day}/")]
+    if None in parts:  # folded between listing and reading: the folded file has them all
+        whole = storage.read(f"{EVENTS}{day}.jsonl")
+        if whole is not None:
+            return whole, True
+    return b"".join(p or b"" for p in parts), False
 
 
 def compact(storage: Storage, today: str) -> list[str]:

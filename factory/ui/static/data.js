@@ -2,8 +2,6 @@
 // state, cached on the inputs they read.
 
 const AGENTS = new Set(["builder", "reviewer"]);
-const HOUR = 3600e3;
-const DAY = 24 * HOUR;
 
 export const ts = (iso) => (iso ? new Date(iso).getTime() : NaN);
 
@@ -159,11 +157,11 @@ export function spent(state, from) {
 }
 
 export function spentByDay(state, days, now) {
-  const start = startOfDay(now - (days - 1) * DAY);
-  const out = Array.from({ length: days }, (_, i) => ({ day: start + i * DAY, cost: 0 }));
+  const starts = dayStarts(now, days);
+  const out = starts.slice(0, days).map((day) => ({ day, cost: 0 }));
   for (const c of runCosts(state)) {
-    const i = Math.floor((c.at - start) / DAY);
-    if (i >= 0 && i < days) out[i].cost += c.cost;
+    const i = dayIndex(starts, c.at);
+    if (i >= 0) out[i].cost += c.cost;
   }
   return out;
 }
@@ -173,10 +171,20 @@ export function monthStart(now) {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
 }
 
-function startOfDay(t) {
-  const d = new Date(t);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+// Local midnights, from `days - 1` days before `now`'s day to the one after it. Built from the
+// calendar, not by adding 24 hours: a day that changes the clocks is 23 or 25 hours long.
+function dayStarts(now, days) {
+  const d = new Date(now);
+  return Array.from({ length: days + 1 }, (_, i) =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate() - (days - 1) + i).getTime());
+}
+
+// Which of those days `t` falls in, or -1 outside them.
+function dayIndex(starts, t) {
+  if (!(t >= starts[0] && t < starts[starts.length - 1])) return -1;
+  let i = 0;
+  while (t >= starts[i + 1]) i += 1;
+  return i;
 }
 
 // ---- describing log entries ----
@@ -257,11 +265,15 @@ const median = (xs) => {
 
 export const analytics = memo((events, repo, days, nowBucket) => {
   const now = nowBucket;
-  const from = startOfDay(now - (days - 1) * DAY);
+  const starts = dayStarts(now, days);
+  const from = starts[0];
   const tasks = buildHistory(events, repo);
   const inWindow = (t) => t != null && t >= from;
-  const perDay = Array.from({ length: days }, (_, i) => ({ day: from + i * DAY, merged: 0, closed: 0, created: 0, cost: 0 }));
-  const bucket = (t) => perDay[Math.floor((t - from) / DAY)];
+  const perDay = starts.slice(0, days).map((day) => ({ day, merged: 0, closed: 0, created: 0, cost: 0 }));
+  const add = (t, key, n = 1) => {
+    const i = dayIndex(starts, t);
+    if (i >= 0) perDay[i][key] += n;
+  };
   const funnel = { gates: 0, checks: 0, reviewer: 0, human: 0, merge: 0 };
   let flags = 0;
   const outcomes = { builder: {}, reviewer: {} };
@@ -286,23 +298,23 @@ export const analytics = memo((events, repo, days, nowBucket) => {
   let closed = 0;
   const cycle = { build: [], wait: [], merge: [] };
   for (const t of tasks.values()) {
-    if (inWindow(t.prAt)) { created += 1; bucket(t.prAt).created += 1; }
+    if (inWindow(t.prAt)) { created += 1; add(t.prAt, "created"); }
     if (inWindow(t.mergedAt)) {
       merged.push(t);
-      bucket(t.mergedAt).merged += 1;
+      add(t.mergedAt, "merged");
       if (t.approvedAt && t.readyAt) cycle.build.push(t.readyAt - t.approvedAt);
       if (t.readyAt && t.approvedPrAt) cycle.wait.push(t.approvedPrAt - t.readyAt);
       if (t.approvedPrAt) cycle.merge.push(t.mergedAt - t.approvedPrAt);
     } else if (inWindow(t.endedAt) && (t.state === "cancelled" || t.state === "failed")) {
       closed += 1;
-      bucket(t.endedAt).closed += 1;
+      add(t.endedAt, "closed");
     }
     for (const r of t.runs.values()) {
       const at = ts(r.finished_at);
       if (!inWindow(at)) continue;
       const cost = r.cost_usd || 0;
       total += cost;
-      bucket(at).cost += cost;
+      add(at, "cost", cost);
       if (r.outcome !== "succeeded") wasted += cost;
       const o = outcomes[r.role] || (outcomes[r.role] = {});
       o[r.outcome] = (o[r.outcome] || 0) + 1;

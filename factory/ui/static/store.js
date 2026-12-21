@@ -43,18 +43,29 @@ export function setRepo(repo) {
 }
 
 let watching = null;
-export function watchTranscript(job) {
+let ended = false; // the watched run has finished
+let settled = false; // and its transcript was fetched since: it won't change again
+let fetching = false;
+export function watchTranscript(job, done = false) {
+  ended = done;
   if (job === watching) return; // renders call this every time; fetch only on a new run
   watching = job;
+  settled = false;
   if (job) pollTranscript();
 }
 
 async function pollTranscript() {
-  if (!watching) return;
+  const job = watching;
+  if (!job || settled || fetching) return; // one request at a time, however slow the feed
+  const final = ended;
+  fetching = true;
   try {
-    state.transcripts[watching] = await get(`/api/transcript?job=${encodeURIComponent(watching)}`);
+    state.transcripts[job] = await get(`/api/transcript?job=${encodeURIComponent(job)}`);
+    if (final && job === watching) settled = true;
     changed();
-  } catch { /* keep the last one */ }
+  } catch { /* keep the last one */ } finally {
+    fetching = false;
+  }
 }
 
 async function pollStatus() {

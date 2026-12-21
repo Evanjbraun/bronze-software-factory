@@ -40,6 +40,13 @@ function stats(runs, role) {
   };
 }
 
+// prompts.json names each repository's model; a blank one means the harness default.
+function modelName(prompts, repo) {
+  const models = prompts?.models || {};
+  const names = new Set((repo ? [models[repo]] : Object.values(models)).filter(Boolean));
+  return [...names].join(", ") || "harness default";
+}
+
 function overview(el, st) {
   const runs = finishedRuns(st);
   const jobs = liveJobs(st);
@@ -61,7 +68,7 @@ function overview(el, st) {
             h("dt", {}, "Succeeded, 7 days"), h("dd", {}, pct(s.rate)),
             h("dt", {}, "Average cost"), h("dd", {}, usd(s.cost)),
             h("dt", {}, "Average time"), h("dd", {}, span(s.took)),
-            h("dt", {}, "Model"), h("dd", { class: "mono" }, store.prompts?.model || "harness default")),
+            h("dt", {}, "Model"), h("dd", { class: "mono" }, modelName(store.prompts, st.repo))),
           h("div", {}, h("div", { class: "note", style: { marginBottom: "4px" } }, "Runs per day, 14 days"), sparkline(s.perDay, { label: `${r.name} runs per day` })),
         ]));
   })));
@@ -141,7 +148,7 @@ function liveRow(st, job, task) {
 
 function run(el, st, id) {
   const found = findRun(st, id);
-  watchTranscript(id);
+  watchTranscript(id, Boolean(found?.run.finished_at));
   if (!found) {
     el.append(h("p", { class: "empty" }, "This run isn't in the status or the last month of the log."));
     return;
@@ -175,19 +182,22 @@ function run(el, st, id) {
           r.summary ? [h("dt", {}, "Summary"), h("dd", {}, r.summary)] : null)),
         running ? h("div", { class: "card-body", style: { paddingTop: 0 } }, h("div", { class: "progress" },
           meter(took, (job?.timeout_min || 90) * 60e3, { warnAt: 0.75, label: "time against the timeout" }), h("span", { class: "note num" }, `${span(took)} of ${job?.timeout_min || 90}m`))) : null),
-      promptCard(st, r.role, repo, objective))));
+      promptCard(st, r, repo, objective))));
 }
 
-function promptCard(st, role, repo, objective) {
+function promptCard(st, r, repo, objective) {
+  const role = r.role;
   const versions = st.prompts?.repos?.[repo]?.[role]?.versions || [];
-  const current = versions[0];
+  // The version it ran with, once it reports one; until then, the latest.
+  const current = r.prompt_sha ? versions.find((v) => v.sha === r.prompt_sha) : versions[0];
+  const missing = r.prompt_sha && !current ? `Prompt ${r.prompt_sha.slice(0, 7)} is older than the versions the feed keeps.` : "";
   return h("section", { class: "card" },
     h("div", { class: "card-head" }, h("h3", {}, icon("prompts"), "What it was sent"),
       h("div", { class: "aside" }, current ? h("a", { href: `#/prompts?repo=${encodeURIComponent(repo)}&role=${role}` }, `prompt ${current.sha.slice(0, 7)}`) : null)),
     h("p", { class: "note", style: { padding: "10px 18px 0", margin: 0 } },
       role === "builder" ? "The role prompt, then the contract, the commands it may run, and last attempt's failures." : "The role prompt, then the contract, the evidence and the diff."),
     h("pre", { class: "prompt mono", style: { maxHeight: "300px", marginTop: "10px" } },
-      current ? `${current.text.trim()}\n\n## Task contract\n\nObjective: ${objective}\n…` : "The prompt arrives with the feed's prompts file."));
+      current ? `${current.text.trim()}\n\n## Task contract\n\nObjective: ${objective}\n…` : missing || "The prompt arrives with the feed's prompts file."));
 }
 
 // Claude Code's stream-json: system init, assistant text and tool calls, tool results, result.

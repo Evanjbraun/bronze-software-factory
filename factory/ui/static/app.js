@@ -24,10 +24,18 @@ const mainEl = document.getElementById("main");
 const statusEl = document.getElementById("status");
 let route = parse();
 
+function decode(part) {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part; // a hand-typed "%" that isn't an escape
+  }
+}
+
 function parse() {
   const raw = location.hash.replace(/^#\/?/, "") || "home";
   const [path, query = ""] = raw.split("?");
-  const [view, ...params] = path.split("/").map(decodeURIComponent);
+  const [view, ...params] = path.split("/").map(decode);
   return { view: VIEWS[view] ? view : "home", params, query: new URLSearchParams(query) };
 }
 
