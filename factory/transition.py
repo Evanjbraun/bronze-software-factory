@@ -86,7 +86,9 @@ def transition(task: Task, event: Event, ctx: Context) -> Result:
             new, commands = _cancel(task, ctx, event.reason)
         case _:
             raise ValueError(f"unknown event {event!r}")
-    if not isinstance(event, Tick):  # ticks repeat by design
+    # Ticks repeat by design. A start that stopped the task adds no run, so after the task is
+    # approved again the next start has the same ID; `_start` checks the state instead.
+    if not isinstance(event, Tick | Start):
         new = _set(new, seen=(*new.seen, event.id))
     if new != task:
         new = _set(new, version=task.version + 1)
@@ -120,6 +122,12 @@ def _approve(task: Task, e: ContractApproved, ctx: Context) -> Result:
         reason="",
     )
     problems = readiness_problems(e.contract, ctx.risks_for(task.id))
+    if task.id in e.contract.depends_on:
+        problems.append("the task depends on itself")
+    budget = run_budget(task, ctx.limits)
+    cap = min(ctx.limits.max_day_usd, ctx.limits.max_month_usd)
+    if budget > cap:  # admission would pass it over forever
+        problems.append(f"its ${budget:.2f} run budget is over the ${cap:.2f} spend cap")
     if problems:
         return _stop(task, State.NEEDS_DECISION, "; ".join(problems))
     return _ready_or_waiting(task, e.contract, ctx), []
@@ -170,8 +178,9 @@ def _run_finished(task: Task, e: RunFinished, ctx: Context) -> Result:
     if run is None:
         return task, []
     if run.finished_at is not None:
-        # A late result from a run the orchestrator ended: keep its cost and prompt, nothing else.
-        if run.outcome in (Outcome.TIMED_OUT, Outcome.CANCELLED) and not run.cost_usd:
+        # A late result from a run the orchestrator ended: its real cost replaces the budget
+        # charged when it was stopped. Keep that and its prompt, nothing else.
+        if run.outcome in (Outcome.TIMED_OUT, Outcome.CANCELLED) and e.cost_usd:
             update = {"cost_usd": e.cost_usd, "summary": e.summary, "prompt_sha": e.prompt_sha}
             late = run.model_copy(update=update)
             return _replace_run(task, late), []
@@ -315,7 +324,10 @@ def _end_active_run(task: Task, ctx: Context) -> Result:
 
 
 def _end_run(task: Task, run: Run, outcome: Outcome, ctx: Context) -> Result:
-    ended = run.model_copy(update={"finished_at": ctx.now, "outcome": outcome})
+    # Stopped before it reported a cost, so it counts its whole budget, the most it could
+    # have spent: the spend caps must never undercount.
+    cost = run_budget(task, ctx.limits)
+    ended = run.model_copy(update={"finished_at": ctx.now, "outcome": outcome, "cost_usd": cost})
     return _replace_run(task, ended), [CancelRun(id=f"cancel:{run.id}", task=task.id, run=run.id)]
 
 

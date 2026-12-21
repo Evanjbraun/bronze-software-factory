@@ -3,10 +3,13 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+import pytest
 from fake_github import FakeGitHub
 from helpers import NOW, MemoryStorage, contract
+from pydantic import ValidationError
 
 from factory.feed import Control, read_log, read_status, write_control
+from factory.github.client import GitHubError
 from factory.jobs import Job, JobResult, MergeCheck
 from factory.limits import Limits
 from factory.model import (
@@ -58,8 +61,9 @@ class FakeRunner:
     cancelled: list[str] = field(default_factory=list)
     results: dict[str, JobResult] = field(default_factory=dict)
 
-    def launch(self, job: Job, task: Task) -> None:
+    def launch(self, job: Job, task: Task) -> str:
         self.launched.append(job)
+        return ""
 
     def cancel(self, job: Job) -> None:
         self.cancelled.append(job.id)
@@ -437,3 +441,81 @@ def test_an_unreadable_stop_switch_starts_nothing():
         assert not w.runner.launched
         return
     raise AssertionError("expected the run to fail")
+
+
+def test_after_a_failed_merge_check_the_repaired_commit_gets_its_own_check():
+    w = World()
+    w.to_approval()
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None
+    w.gh.review(pr.number, "APPROVED", "c1")
+    w.run()
+    failing = MergeCheck(sha="c1", base="m1", failing=("merge conflict",))
+    w.finish(w.jobs("merge-check")[0], merge_check=failing)
+    w.run()
+    w.build("c2")
+    w.evidence("c2")
+    w.review()
+    w.gh.review(pr.number, "APPROVED", "c2")
+    w.run()  # main hasn't moved, but this is a different commit
+    assert [(j.sha, j.base) for j in w.jobs("merge-check")] == [("c1", "m1"), ("c2", "m1")]
+
+
+def test_a_task_submitted_again_after_its_pr_closed_opens_a_new_one():
+    w = World()
+    w.to_approval()
+    closed = w.gh.pull_for("factory/s1")
+    assert closed is not None
+    w.gh.close_pull(closed.number)
+    w.run()
+    assert w.record().task.state == State.CANCELLED
+    w.run(Submission(id="s1-again", task="s1", repo=REPO, contract=contract()))
+    w.build("c2")
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None and pr.state == "open" and pr.number != closed.number
+    assert w.record().pr == pr.number
+
+
+def test_a_repository_that_fails_holds_up_only_its_own_submission():
+    class Gone(FakeGitHub):
+        def branch_sha(self, branch: str) -> str | None:
+            raise GitHubError("GET repos/acme/gone/installation: HTTP 404", 404)
+
+    w, gone = World(), Gone()
+    w.orchestrator.host = lambda repo: gone if repo == "acme/gone" else w.gh
+    bad = Submission(id="s2", repo="acme/gone", contract=contract())
+    w.run(bad, Submission(id="s1", repo=REPO, contract=contract()))
+    assert [j.task for j in w.jobs("builder")] == ["s1"] and w.record().revision == 1
+    assert w.orchestrator.unaccepted == ["s2"] and "s2" not in w.store.records
+
+
+def test_a_command_that_fails_is_tried_again_next_run_without_repeating_the_rest():
+    w = World()
+    w.submit()
+    create, failures = w.gh.create_pull, []
+
+    def flaky(head: str, title: str, body: str) -> int:
+        if not failures:
+            failures.append(head)
+            raise GitHubError("POST pulls: HTTP 502", 502)
+        return create(head, title, body)
+
+    w.gh.create_pull = flaky  # type: ignore[method-assign]
+    w.build()
+    assert w.gh.pull_for("factory/s1") is None and w.record().retry
+    assert w.record().task.state == State.CHECKING  # the rest of the run was kept
+    w.run()
+    pr = w.gh.pull_for("factory/s1")
+    assert pr is not None and w.record().pr == pr.number and not w.record().retry
+    assert len(w.jobs("builder")) == 1 and len(w.jobs("evidence")) == 1
+
+
+@pytest.mark.parametrize("bad", ["a..b", ".x", "x.", "x.lock", "tâche", "x" * 65, "a/b"])
+def test_task_ids_must_make_branch_and_job_names(bad):
+    with pytest.raises(ValidationError):
+        Submission(id=bad, repo=REPO, contract=contract())
+
+
+def test_a_submission_names_a_repository_by_owner_and_name():
+    with pytest.raises(ValidationError):
+        Submission(id="s1", repo="app", contract=contract())

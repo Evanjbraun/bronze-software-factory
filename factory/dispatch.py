@@ -69,14 +69,18 @@ def dispatch(
 def admit(tasks: Iterable[Task], limits: Limits, now: datetime) -> list[str]:
     """Ready tasks to start now: open PRs first, then oldest approval, within every cap."""
     tasks = list(tasks)
-    if breaker_open(tasks, now):
+    tripped = _tripped(tasks)
+    if tripped and now - tripped < BREAKER_COOLDOWN:
         return []
     active = [t for t in tasks if t.state in ACTIVE]
     reserved = sum(run_budget(t, limits) for t in active)  # runs in flight may spend this much
     day_room = limits.max_day_usd - spent(tasks, now - timedelta(days=1)) - reserved
     month_room = limits.max_month_usd - spent(tasks, month_start(now)) - reserved
     slots = limits.max_workers - len(active)
-    prs = open_prs(tasks)
+    if tripped:  # the pause is over: one run tries again before the rest
+        slots = min(slots, 1 - len(active))
+    # A first build in flight opens a PR when it finishes, so it holds a place already.
+    prs = open_prs(tasks) + sum(1 for t in active if not t.head_sha)
     queue = sorted(
         (t for t in tasks if t.state == State.READY),
         key=lambda t: (not t.head_sha, t.approved_at or now, t.id),
@@ -104,6 +108,12 @@ def open_prs(tasks: Iterable[Task]) -> int:
 
 
 def breaker_open(tasks: Iterable[Task], now: datetime) -> bool:
+    tripped = _tripped(tasks)
+    return tripped is not None and now - tripped < BREAKER_COOLDOWN
+
+
+def _tripped(tasks: Iterable[Task]) -> datetime | None:
+    """When the last of the latest runs ended, if they all failed outside the task."""
     ends = sorted(
         (r.finished_at, r.outcome)
         for t in tasks
@@ -111,11 +121,9 @@ def breaker_open(tasks: Iterable[Task], now: datetime) -> bool:
         if r.finished_at is not None and r.outcome is not Outcome.CANCELLED
     )
     last = ends[-BREAKER_FAILURES:]
-    return (
-        len(last) == BREAKER_FAILURES
-        and all(outcome in INFRA_OUTCOMES for _, outcome in last)
-        and now - last[-1][0] < BREAKER_COOLDOWN
-    )
+    if len(last) == BREAKER_FAILURES and all(o in INFRA_OUTCOMES for _, o in last):
+        return last[-1][0]
+    return None
 
 
 def spent(tasks: Iterable[Task], since: datetime) -> float:

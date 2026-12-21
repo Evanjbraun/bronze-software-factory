@@ -42,7 +42,8 @@ class EcsRunner:
     def prefix(self, job_id: str) -> str:
         return f"jobs/{job_id}-{seal(self.seal_key, job_id)}"
 
-    def launch(self, job: Job, task: Task) -> None:
+    def launch(self, job: Job, task: Task) -> str:
+        """Starts the job; returns its ECS task's ARN, which finds it again."""
         prefix = self.prefix(job.id)
         self._put(f"{prefix}/job.json", job.model_dump_json())
         self._put(f"{prefix}/task.json", task.model_dump_json())
@@ -76,37 +77,47 @@ class EcsRunner:
                 ]
             },
         )
-        if started.get("failures"):
-            raise RuntimeError(f"ECS couldn't start job {job.id}: {started['failures']}")
+        if started.get("failures") or not started.get("tasks"):
+            raise RuntimeError(f"ECS couldn't start job {job.id}: {started.get('failures')}")
+        return started["tasks"][0]["taskArn"]
 
     def cancel(self, job: Job) -> None:
-        for arn in self._tasks(job, "RUNNING"):
-            self.ecs.stop_task(cluster=self.cluster, task=arn, reason="cancelled by the factory")
+        found = self._task(job)
+        if found and found.get("lastStatus") != "STOPPED":
+            self.ecs.stop_task(
+                cluster=self.cluster, task=job.ref, reason="cancelled by the factory"
+            )
 
     def result(self, job: Job) -> JobResult | None:
+        if done := self._result(job):
+            return done
+        found = self._task(job)
+        if found and found.get("lastStatus") != "STOPPED":
+            return None
+        if done := self._result(job):  # it wrote its result and stopped since the first look
+            return done
+        if found:
+            return JobResult(job=job.id, died=found.get("stoppedReason") or "it stopped")
+        # ECS describes a stopped task for about an hour; after that, give up on it.
+        if self.now() - job.launched_at > timedelta(minutes=job.timeout_min + 60):
+            return JobResult(job=job.id, died="the job's container is gone without a result")
+        return None
+
+    def _result(self, job: Job) -> JobResult | None:
         try:
             body = self.s3.get_object(Bucket=self.bucket, Key=f"{self.prefix(job.id)}/result.json")
         except ClientError as e:
             if e.response["Error"]["Code"] not in ("NoSuchKey", "404"):
                 raise
-        else:
-            return JobResult.model_validate_json(body["Body"].read())
-        if self._tasks(job, "RUNNING"):
             return None
-        if stopped := self._tasks(job, "STOPPED"):
-            found = self.ecs.describe_tasks(cluster=self.cluster, tasks=stopped)["tasks"]
-            reasons = [t.get("stoppedReason", "") for t in found] or ["it stopped"]
-            return JobResult(job=job.id, died="; ".join(r for r in reasons if r) or "it stopped")
-        # ECS lists a stopped task for about an hour; after that, give up on it.
-        if self.now() - job.launched_at > timedelta(minutes=job.timeout_min + 60):
-            return JobResult(job=job.id, died="the job's container is gone without a result")
-        return None
+        return JobResult.model_validate_json(body["Body"].read())
 
-    def _tasks(self, job: Job, status: str) -> list[str]:
-        found = self.ecs.list_tasks(
-            cluster=self.cluster, startedBy=started_by(job.id), desiredStatus=status
-        )
-        return found.get("taskArns", [])
+    def _task(self, job: Job) -> dict[str, Any] | None:
+        """The job's ECS task, while ECS still describes it."""
+        if not job.ref:
+            return None
+        found = self.ecs.describe_tasks(cluster=self.cluster, tasks=[job.ref])
+        return next(iter(found.get("tasks", [])), None)
 
     def _put(self, key: str, body: str) -> None:
         self.s3.put_object(Bucket=self.bucket, Key=key, Body=body.encode())
@@ -117,5 +128,6 @@ def seal(key: bytes, job_id: str) -> str:
 
 
 def started_by(job_id: str) -> str:
-    """ECS allows letters, digits, '-', '/' and '_' in startedBy, up to 128 characters."""
+    """A label for people reading the ECS console; the factory finds tasks by ARN.
+    ECS allows letters, digits, '-', '/' and '_' in startedBy, up to 128 characters."""
     return re.sub(r"[^A-Za-z0-9_/-]", "_", job_id)[:128]

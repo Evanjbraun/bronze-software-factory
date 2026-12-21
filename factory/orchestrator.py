@@ -7,10 +7,11 @@ records, and publishes the feed. Each port (store, runner, code host, feed) has 
 implementation and an in-memory one for tests.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from pydantic import field_validator
 
@@ -30,6 +31,7 @@ from factory.jobs import AGENT_KINDS, Job, JobResult, MergeCheck, lost
 from factory.limits import Limits
 from factory.model import (
     STOPPED,
+    AnyCommand,
     CancelRun,
     ChangesRequested,
     Checks,
@@ -61,6 +63,10 @@ from factory.transition import Context
 MAX_PASSES = 6  # one result can unlock a merge, which unlocks more; never loop forever
 MAX_JOB_DEATHS = 3  # a check that keeps dying becomes a failure the task can act on
 TERMINAL = {State.DONE, State.CANCELLED}
+MAX_ID = 64
+# What git allows in a branch name, narrowed: no "..", no "." at either end, no ".lock".
+REF_SAFE = re.compile(rf"(?!\.)(?!.*\.\.)(?!.*\.$)(?!.*\.lock$)[A-Za-z0-9._-]{{1,{MAX_ID}}}")
+REPO = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
 
 
 class Submission(Record):
@@ -76,9 +82,19 @@ class Submission(Record):
     @field_validator("id", "task")
     @classmethod
     def _ref_safe(cls, value: str) -> str:
-        # Task IDs become branch names (factory/<task>), so keep them simple.
-        if value and not all(c.isalnum() or c in "._-" for c in value):
-            raise ValueError(f"{value!r} may hold only letters, digits, '.', '_' and '-'")
+        # Task IDs become branch names (factory/<task>) and name jobs, so keep them simple.
+        if value and not REF_SAFE.fullmatch(value):
+            raise ValueError(
+                f"{value!r} must be up to {MAX_ID} ASCII letters, digits, '.', '_' and '-', "
+                "with no '..', no '.' at either end and no '.lock' ending"
+            )
+        return value
+
+    @field_validator("repo")
+    @classmethod
+    def _owner_name(cls, value: str) -> str:
+        if not REPO.fullmatch(value):
+            raise ValueError(f"{value!r} isn't a repository's owner/name")
         return value
 
 
@@ -88,10 +104,11 @@ class TaskRecord(Record):
     source: str = ""
     jobs: dict[str, Job] = {}  # launched, results not yet read
     evidence_asked: dict[str, datetime] = {}  # commit -> when its gates and checks were asked for
-    merge_asked: dict[str, datetime] = {}  # default-branch commit -> when a merge check was
+    merge_asked: dict[str, datetime] = {}  # "<commit>:<default-branch commit>" -> when asked
     merge_checks: tuple[MergeCheck, ...] = ()
     deaths: dict[str, int] = {}  # check -> how many of its jobs ended without a result
     pr: int = 0  # the pull request's number, once opened
+    retry: tuple[AnyCommand, ...] = ()  # commands that failed; tried again next run if still due
     revision: int = 0  # bumped on every save; a save expects the revision it loaded
 
 
@@ -110,7 +127,7 @@ class Store(Protocol):
 
 
 class Runner(Protocol):
-    def launch(self, job: Job, task: Task) -> None: ...
+    def launch(self, job: Job, task: Task) -> str: ...  # a handle to find the job by, or ""
     def cancel(self, job: Job) -> None: ...
     def result(self, job: Job) -> JobResult | None: ...  # None while the job runs
 
@@ -129,8 +146,13 @@ class Orchestrator:
     ):
         self.store, self.runner, self.host, self.policy = store, runner, host, policy
         self.limits, self.now, self.feed, self.say = limits, now, feed, say
+        self.unaccepted: list[str] = []  # the last run's submissions to deliver again
 
     def run(self, submissions: list[Submission]) -> dict[str, TaskRecord]:
+        """One run. A failure in one task's step is reported and retried next run, so it
+        can't stop the others or lose what was already started; `unaccepted` lists the
+        submissions to deliver again."""
+        self.unaccepted = []
         control = read_control(self.feed)  # first: if it can't be read, nothing starts
         limits = replace(self.limits, max_workers=0) if control.stopped else self.limits
         records = self.store.current(counts_since(self.now()))  # finished work still costs
@@ -138,10 +160,15 @@ class Orchestrator:
         risks: dict[str, frozenset[str]] = {}
         events: list[Event] = []
         for submission in submissions:
-            events += self._submitted(submission, records, loaded, risks)
+            try:
+                events += self._submitted(submission, records, loaded, risks)
+            except Exception as e:
+                self.say(f"submission {submission.id}: {e!r}; it will be delivered again")
+                self.unaccepted.append(submission.id)
         for n in list(records):
+            events += self._retry(records, n)
             events += self._finished_jobs(records, n)
-            events += self._code_host_events(records[n])
+            events += self._safely(n, "reading the code host", self._code_host_events, records[n])
         depends = {
             d for r in records.values() if r.task.contract for d in r.task.contract.depends_on
         }
@@ -153,19 +180,23 @@ class Orchestrator:
             tasks, commands = dispatch(tasks, events, ctx, steps)
             for n, task in tasks.items():
                 records[n] = records[n].model_copy(update={"task": task})
-            events = [e for c in commands for e in self._execute(c, records)]
-            events += [e for n in records for e in self._merge_queue(records, n)]
+            events = [e for c in commands for e in self._command(c, records)]
+            for n in records:
+                events += self._safely(n, "the merge queue", self._merge_queue, records, n)
             if not events:
                 break
         for n in records:
-            self._ask_missing_evidence(records, n)
-            self._cancel_leftovers(records, n)
+            self._safely(n, "asking for checks", self._ask_missing_evidence, records, n)
+            self._safely(n, "cancelling its jobs", self._cancel_leftovers, records, n)
         for n, record in records.items():
             before = loaded.get(n)
             if record != before:
                 revision = before.revision if before else 0
                 records[n] = record.model_copy(update={"revision": revision + 1})
-                self.store.save(records[n], before.revision if before else None)
+                try:
+                    self.store.save(records[n], before.revision if before else None)
+                except Exception as e:  # a Conflict: the next run reads it again
+                    self.say(f"task {n}: saving failed: {e!r}")
         now = self.now()
         status = snapshot(
             [
@@ -209,16 +240,17 @@ class Orchestrator:
         if not gh.file_exists(".factory/workflow.yml", main):
             self.say(f"submission {s.id}: {s.repo} has no .factory/; run `factory init` there")
             return []
+        policy = self.policy(s.repo)
+        frozen = tuple(
+            p for p in acceptance_test_files(s.contract, policy) if gh.file_exists(p, main)
+        )
+        # Only now, with every read done, so a failed one leaves no half-added task.
         if record is None:
             record = TaskRecord(task=Task(id=task_id), repo=s.repo, source=s.source)
         elif task_id not in records:
             loaded[task_id] = record  # a finished task, submitted again
         records[task_id] = record
-        policy = self.policy(s.repo)
         risks[task_id] = frozenset(policy.unattended_risks)
-        frozen = tuple(
-            p for p in acceptance_test_files(s.contract, policy) if gh.file_exists(p, main)
-        )
         approved = ContractApproved(
             id=f"submission:{s.id}",
             task=task_id,
@@ -231,36 +263,42 @@ class Orchestrator:
     def _finished_jobs(self, records: dict[str, TaskRecord], n: str) -> list[Event]:
         record, events = records[n], []
         for job in list(record.jobs.values()):
-            result = self.runner.result(job)
-            if result is None:
+            try:  # a job whose result can't be read or acted on yet stays, for next run
+                record, found = self._finished_job(record, job)
+            except Exception as e:
+                self.say(f"job {job.id}: reading its result failed: {e!r}")
                 continue
-            jobs = {k: v for k, v in record.jobs.items() if k != job.id}
-            record = record.model_copy(update={"jobs": jobs})
-            if result.died:
-                record, died = self._died(record, job, result.died)
-                events += died
-                continue
-            if result.bundle:
-                publish = Job(
-                    id=f"{job.id}-publish",
-                    kind="publish",
-                    task=job.task,
-                    repo=job.repo,
-                    sha=job.sha,
-                    branch=job.branch,
-                    run=job.run,
-                    launched_at=self.now(),
-                )
-                self.runner.launch(publish, record.task)
-                record = record.model_copy(update={"jobs": {**record.jobs, publish.id: publish}})
-                continue
-            if result.merge_check:
-                record = record.model_copy(
-                    update={"merge_checks": (*record.merge_checks, result.merge_check)}
-                )
-            events += result.events
+            events += found
         records[n] = record
         return events
+
+    def _finished_job(self, record: TaskRecord, job: Job) -> tuple[TaskRecord, list[Event]]:
+        result = self.runner.result(job)
+        if result is None:
+            return record, []
+        if result.bundle:  # launched first, so the builder's job stays until it is
+            publish = Job(
+                id=f"{job.id}-publish",
+                kind="publish",
+                task=job.task,
+                repo=job.repo,
+                sha=job.sha,
+                branch=job.branch,
+                run=job.run,
+                launched_at=self.now(),
+            )
+            publish = publish.model_copy(update={"ref": self.runner.launch(publish, record.task)})
+        jobs = {k: v for k, v in record.jobs.items() if k != job.id}
+        record = record.model_copy(update={"jobs": jobs})
+        if result.died:
+            return self._died(record, job, result.died)
+        if result.bundle:
+            return record.model_copy(update={"jobs": {**record.jobs, publish.id: publish}}), []
+        if result.merge_check:
+            record = record.model_copy(
+                update={"merge_checks": (*record.merge_checks, result.merge_check)}
+            )
+        return record, list(result.events)
 
     def _died(self, record: TaskRecord, job: Job, reason: str) -> tuple[TaskRecord, list[Event]]:
         self.say(f"job {job.id} ended without a result: {reason}")
@@ -285,7 +323,7 @@ class Orchestrator:
                 checks=Checks(failing=failing),
             )
             return record, [gates, checks]
-        asked = {k: v for k, v in record.merge_asked.items() if k != job.base}
+        asked = {k: v for k, v in record.merge_asked.items() if k != f"{job.sha}:{job.base}"}
         record = record.model_copy(update={"merge_asked": asked})
         if count < MAX_JOB_DEATHS:
             return record, []
@@ -347,7 +385,7 @@ class Orchestrator:
             case Publish():
                 gh.set_branch(f"factory/{task.id}", command.sha)
                 pr = gh.pull_for(f"factory/{task.id}")
-                if pr is None:
+                if pr is None or pr.state == "closed":  # a task submitted again gets a new PR
                     title = task.contract.objective if task.contract else f"Task {task.id}"
                     body = f"Factory task {task.id}. The factory fills this in when it's ready."
                     number = gh.create_pull(f"factory/{task.id}", title[:120], body)
@@ -355,7 +393,8 @@ class Orchestrator:
                 elif not pr.draft:
                     gh.set_draft(pr.number, True)  # a repair goes back to draft
             case RunGates():
-                self._ask_evidence(records, task.id, command.sha)
+                if command.sha not in record.evidence_asked:
+                    self._ask_evidence(records, task.id, command.sha)
             case MarkReady():
                 if pr := gh.pull_for(f"factory/{task.id}"):
                     source = f"\n\nRequested from {record.source}." if record.source else ""
@@ -384,7 +423,7 @@ class Orchestrator:
             (c for c in record.merge_checks if c.sha == task.head_sha and c.base == main), None
         )
         if check is None:
-            if main not in record.merge_asked:
+            if f"{task.head_sha}:{main}" not in record.merge_asked:
                 attempt = self._try(record, "merge-check", task.head_sha, main)
                 job = Job(
                     id=f"{n}-merge-{task.head_sha[:12]}-{main[:12]}-{attempt}",
@@ -397,7 +436,7 @@ class Orchestrator:
                     launched_at=self.now(),
                 )
                 self._launch(records, job)
-                asked = {**records[n].merge_asked, main: self.now()}
+                asked = {**records[n].merge_asked, f"{task.head_sha}:{main}": self.now()}
                 records[n] = records[n].model_copy(update={"merge_asked": asked})
             return []
         event_id = f"merge-check:{n}:{task.head_sha}:{main}"
@@ -449,8 +488,56 @@ class Orchestrator:
 
     def _launch(self, records: dict[str, TaskRecord], job: Job) -> None:
         record = records[job.task]
-        self.runner.launch(job, record.task)
+        job = job.model_copy(update={"ref": self.runner.launch(job, record.task)})
         records[job.task] = record.model_copy(update={"jobs": {**record.jobs, job.id: job}})
+
+    def _command(self, command: Command, records: dict[str, TaskRecord]) -> list[Event]:
+        try:
+            return self._execute(command, records)
+        except Exception as e:
+            self.say(
+                f"task {command.task}: {type(command).__name__} failed; next run retries it: {e!r}"
+            )
+            record = records[command.task]
+            retry = (*record.retry, command)
+            records[command.task] = record.model_copy(update={"retry": retry})
+            return []
+
+    def _retry(self, records: dict[str, TaskRecord], n: str) -> list[Event]:
+        """Carry out again the commands that failed last run, those that still matter."""
+        record = records[n]
+        if not record.retry:
+            return []
+        records[n] = record.model_copy(update={"retry": ()})
+        due = [c for c in record.retry if _still_due(c, record.task)]
+        return [e for c in due for e in self._command(c, records)]
+
+    def _safely(
+        self, n: str, what: str, step: Callable[..., list[Event] | None], *args: Any
+    ) -> list[Event]:
+        """One task's step. If it fails, the others go on; the next run tries it again."""
+        try:
+            return step(*args) or []
+        except Exception as e:
+            self.say(f"task {n}: {what} failed: {e!r}")
+            return []
+
+
+def _still_due(command: Command, task: Task) -> bool:
+    """Whether a command that failed last run still applies to the task as it is now."""
+    match command:
+        case LaunchRun():
+            return task.active_run is not None and task.active_run.id == command.run
+        case Publish():
+            return task.head_sha == command.sha and task.state not in TERMINAL
+        case MarkReady():
+            return task.state == State.AWAITING_APPROVAL and task.head_sha == command.sha
+        case Report():
+            return task.state == command.state
+        case CancelRun():
+            return True
+        case _:  # gates, checks and merges are asked for again from the task's state
+            return False
 
 
 def _check_key(kind: str, sha: str, base: str) -> str:

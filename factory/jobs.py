@@ -34,6 +34,7 @@ class Job(Record):
     budget_usd: float = 0.0
     timeout_min: int = 90
     launched_at: datetime
+    ref: str = ""  # the runner's handle for it, such as an ECS task's ARN
 
 
 class MergeCheck(Record):
@@ -104,6 +105,11 @@ def publish(job: Job, built: JobResult, repo: Path, bundle: Path) -> JobResult:
     ref = f"refs/heads/{job.branch}"
     try:
         git.git(repo, "fetch", "--quiet", str(bundle), f"{ref}:{ref}")
+    except RuntimeError as e:
+        return JobResult(
+            job=job.id, events=refused(built, f"the builder's commits are unreadable: {e}")
+        )
+    try:
         git.git(repo, "push", "--quiet", "--force", "origin", f"{ref}:{ref}")
     except RuntimeError as e:
         # GitHub refuses, for example, workflow changes the factory's app may not push.

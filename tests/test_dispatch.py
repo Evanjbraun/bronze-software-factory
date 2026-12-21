@@ -70,7 +70,12 @@ def test_the_breaker_opens_after_three_infrastructure_failures_and_closes_after_
 
     later = NOW + timedelta(hours=1)
     tasks, commands = step(tasks, now=later, max_workers=3)
-    assert len(launches(commands)) == 3
+    [probe] = launches(commands)  # one run tries again first
+    tasks, commands = step(tasks, now=later, max_workers=3)
+    assert not launches(commands)
+
+    tasks, commands = step(tasks, finished(probe, head_sha="c1"), now=later, max_workers=3)
+    assert len(launches(commands)) == 2  # it worked, so the rest go
 
 
 def test_the_trace_holds_only_steps_that_did_something():
@@ -84,3 +89,40 @@ def test_the_trace_holds_only_steps_that_did_something():
     trace.clear()
     dispatch(tasks, [approve("1")], ctx(), trace)  # a duplicate and an idle tick
     assert trace == []
+
+
+def test_a_first_build_in_flight_holds_a_place_in_the_review_queue():
+    tasks, commands = step({}, approve("1"), max_open_prs=1)
+    assert len(launches(commands)) == 1
+    tasks, commands = step(tasks, approve("2"), max_open_prs=1)
+    assert tasks["2"].state == State.READY and not launches(commands)
+
+
+def test_a_task_stopped_as_it_started_starts_when_approved_again():
+    tasks, commands = step({}, approve("1"), max_attempts=2)
+    gave_up = finished(only(commands, LaunchRun), Outcome.FAILED)
+    tasks, _ = step(tasks, gave_up, max_attempts=2, max_workers=0)
+    assert tasks["1"].state == State.READY
+    tasks, _ = step(tasks, max_attempts=1)  # the limit was lowered while it waited
+    assert tasks["1"].state == State.FAILED
+    tasks, commands = step(tasks, approve("1", event_id="approve:1:again"), max_attempts=1)
+    assert tasks["1"].state == State.RUNNING and len(launches(commands)) == 1
+
+
+def test_a_run_the_orchestrator_stops_counts_its_whole_budget_until_it_reports():
+    tasks, commands = step({}, approve("1"))
+    launch = only(commands, LaunchRun)
+    later = NOW + timedelta(minutes=91)
+    tasks, _ = step(tasks, now=later, max_workers=0)
+    run = tasks["1"].runs[0]
+    assert run.outcome == Outcome.TIMED_OUT and run.cost_usd == launch.budget_usd
+    late = finished(launch, Outcome.SUCCEEDED, head_sha="c1", cost=2.5)
+    tasks, _ = step(tasks, late, now=later, max_workers=0)
+    assert tasks["1"].runs[0].cost_usd == 2.5
+
+
+def test_a_task_that_could_never_start_needs_a_decision():
+    tasks, _ = step({}, approve("1", budget_usd=50), max_day_usd=40)
+    assert tasks["1"].state == State.NEEDS_DECISION and "spend cap" in tasks["1"].reason
+    tasks, _ = step({}, approve("1", depends_on=("1",)))
+    assert tasks["1"].state == State.NEEDS_DECISION and "itself" in tasks["1"].reason

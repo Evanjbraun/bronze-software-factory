@@ -96,23 +96,31 @@ def test_the_store_lists_current_tasks_and_finds_finished_ones():
 class StubEcs:
     started: list[dict[str, Any]] = field(default_factory=list)
     stopped: list[str] = field(default_factory=list)
-    running: dict[str, list[str]] = field(default_factory=dict)
-    finished: dict[str, list[str]] = field(default_factory=dict)
+    status: dict[str, str] = field(default_factory=dict)  # task ARN -> lastStatus
+    on_describe: Any = None  # called before describing, to change things in between
 
     def run_task(self, **kwargs: Any) -> dict[str, Any]:
         self.started.append(kwargs)
+        self.status["arn:task/1"] = "PROVISIONING"
         return {"tasks": [{"taskArn": "arn:task/1"}], "failures": []}
-
-    def list_tasks(self, cluster: str, startedBy: str, desiredStatus: str) -> dict[str, Any]:
-        found = (self.running if desiredStatus == "RUNNING" else self.finished).get(startedBy, [])
-        return {"taskArns": found}
 
     def stop_task(self, cluster: str, task: str, reason: str) -> None:
         self.stopped.append(task)
 
     def describe_tasks(self, cluster: str, tasks: list[str]) -> dict[str, Any]:
+        if self.on_describe:
+            self.on_describe()
+        found = [t for t in tasks if t in self.status]
         return {
-            "tasks": [{"taskArn": t, "stoppedReason": "Essential container exited"} for t in tasks]
+            "tasks": [
+                {"taskArn": t, "lastStatus": self.status[t]}
+                | (
+                    {"stoppedReason": "Essential container exited"}
+                    if self.status[t] == "STOPPED"
+                    else {}
+                )
+                for t in found
+            ]
         }
 
 
@@ -176,11 +184,11 @@ def test_publish_jobs_get_the_builder_s_folder_and_no_clone_token():
 def test_a_result_is_read_once_written_and_a_silent_stop_is_a_death():
     ecs, s3 = StubEcs(), bucket()
     r = runner(ecs, s3)
-    built = job()
-    ecs.running["t1-builder-1"] = ["arn:task/1"]
+    built = job().model_copy(update={"ref": r.launch(job(), Task(id="t1"))})
+    assert built.ref == "arn:task/1"
+    ecs.status[built.ref] = "RUNNING"
     assert r.result(built) is None
-    ecs.running.clear()
-    ecs.finished["t1-builder-1"] = ["arn:task/1"]
+    ecs.status[built.ref] = "STOPPED"
     died = r.result(built)
     assert died is not None and died.died == "Essential container exited"
     done = JobResult(job=built.id, bundle=True)
@@ -198,10 +206,29 @@ def test_a_job_ecs_has_forgotten_dies_only_after_its_timeout():
     assert gone is not None and "gone" in gone.died
 
 
-def test_cancel_stops_the_job_s_running_tasks():
+def test_a_result_written_just_before_the_task_stopped_is_not_a_death():
     ecs, s3 = StubEcs(), bucket()
-    ecs.running["t1-builder-1"] = ["arn:task/1"]
-    runner(ecs, s3).cancel(job())
+    r = runner(ecs, s3)
+    built = job().model_copy(update={"ref": r.launch(job(), Task(id="t1"))})
+    done = JobResult(job=built.id, bundle=True)
+
+    def finish() -> None:  # between the first look for a result and the look at the task
+        key = f"{r.prefix(built.id)}/result.json"
+        s3.put_object(Bucket=BUCKET, Key=key, Body=done.model_dump_json())
+        ecs.status[built.ref] = "STOPPED"
+
+    ecs.on_describe = finish
+    assert r.result(built) == done
+
+
+def test_cancel_stops_the_job_s_task_unless_it_already_stopped():
+    ecs, s3 = StubEcs(), bucket()
+    r = runner(ecs, s3)
+    built = job().model_copy(update={"ref": r.launch(job(), Task(id="t1"))})
+    r.cancel(built)
+    assert ecs.stopped == ["arn:task/1"]
+    ecs.status[built.ref] = "STOPPED"
+    r.cancel(built)
     assert ecs.stopped == ["arn:task/1"]
 
 
@@ -275,8 +302,29 @@ def test_the_handler_takes_submissions_and_rejects_malformed_messages():
         ]
     }
     submissions, rejected = handler.submissions_from(event)
-    assert submissions == [good] and rejected == ["m2"]
-    assert handler.submissions_from({"detail-type": "ECS Task State Change"}) == ([], [])
+    assert submissions == {"m1": good} and rejected == ["m2"]
+    assert handler.submissions_from({"detail-type": "ECS Task State Change"}) == ({}, [])
+
+
+def test_the_handler_sends_back_only_the_submissions_whose_repository_failed(monkeypatch):
+    good = Submission(id="s1", repo="acme/app", contract=contract())
+    bad = Submission(id="s2", repo="acme/gone", contract=contract())
+
+    class Ran:
+        unaccepted: list[str] = []
+
+        def run(self, submissions: list[Submission]) -> None:
+            assert submissions == [good, bad]
+            self.unaccepted = ["s2"]
+
+    monkeypatch.setattr(handler, "build", lambda env: Ran())
+    event = {
+        "Records": [
+            {"eventSource": "aws:sqs", "messageId": "m1", "body": good.model_dump_json()},
+            {"eventSource": "aws:sqs", "messageId": "m2", "body": bad.model_dump_json()},
+        ]
+    }
+    assert handler.handler(event) == {"batchItemFailures": [{"itemIdentifier": "m2"}]}
 
 
 def test_submit_sends_a_ready_contract_to_the_queue(tmp_path):

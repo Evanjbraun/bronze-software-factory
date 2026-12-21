@@ -404,9 +404,17 @@ resource "aws_iam_role_policy" "dispatcher" {
       },
       {
         Effect    = "Allow"
-        Action    = ["ecs:StopTask", "ecs:DescribeTasks", "ecs:ListTasks", "ecs:TagResource"]
+        Action    = ["ecs:StopTask", "ecs:DescribeTasks"]
         Resource  = "*"
         Condition = { ArnEquals = { "ecs:cluster" = aws_ecs_cluster.main.arn } }
+      },
+      {
+        # RunTask with tags needs this too. ECS evaluates it only while creating a resource,
+        # and doesn't give it the ecs:cluster key, so it's limited to RunTask instead.
+        Effect    = "Allow"
+        Action    = ["ecs:TagResource"]
+        Resource  = "*"
+        Condition = { StringEquals = { "ecs:CreateAction" = "RunTask" } }
       },
       {
         Effect   = "Allow"

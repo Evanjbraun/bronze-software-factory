@@ -27,6 +27,7 @@ class DynamoStore:
         scan: dict[str, Any] = {
             "FilterExpression": "active = :yes OR last_run >= :since",
             "ExpressionAttributeValues": {":yes": 1, ":since": int(since.timestamp())},
+            "ConsistentRead": True,  # never act on a record older than the last run's save
         }
         while True:
             page = self.table.scan(**scan)
@@ -38,7 +39,7 @@ class DynamoStore:
             scan["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
     def get(self, task: str) -> TaskRecord | None:
-        item = self.table.get_item(Key={"task": task}).get("Item")
+        item = self.table.get_item(Key={"task": task}, ConsistentRead=True).get("Item")
         return TaskRecord.model_validate_json(item["record"]) if item else None
 
     def done(self, tasks: set[str]) -> set[str]:

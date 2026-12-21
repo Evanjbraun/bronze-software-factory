@@ -190,7 +190,7 @@ class RestGitHub:
         while url:
             page, headers = request(self.api, self.token, "GET", url)
             items += page
-            url = _next_link(headers.get("Link", ""))
+            url = _next_link(headers.get("link", ""))
         return items
 
     def _call(self, method: str, path: str, body: Any = None) -> Any:
@@ -234,7 +234,8 @@ def request(
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
             raw = response.read()
-            return (json.loads(raw) if raw else None), dict(response.headers)
+            headers = {k.lower(): v for k, v in response.headers.items()}  # any case on the wire
+            return (json.loads(raw) if raw else None), headers
     except urllib.error.HTTPError as e:
         detail = e.read()[:500].decode("utf-8", "replace")
         raise GitHubError(f"{method} {path}: HTTP {e.code} {detail}", e.code) from e

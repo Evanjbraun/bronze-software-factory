@@ -28,19 +28,23 @@ DISPATCHER_PERMISSIONS = {"contents": "write", "pull_requests": "write"}
 
 
 def handler(event: Mapping[str, Any], context: Any = None) -> dict[str, Any]:
-    submissions, rejected = submissions_from(event)
-    build(os.environ).run(submissions)
-    # Malformed messages go back to the queue and, after a few tries, to its dead-letter queue.
+    received, rejected = submissions_from(event)
+    orchestrator = build(os.environ)
+    orchestrator.run(list(received.values()))
+    rejected += [m for m, s in received.items() if s.id in orchestrator.unaccepted]
+    # Malformed messages, and those whose repository couldn't be read, go back to the queue
+    # and, after a few tries, to its dead-letter queue. The rest of the batch is done.
     return {"batchItemFailures": [{"itemIdentifier": m} for m in rejected]}
 
 
-def submissions_from(event: Mapping[str, Any]) -> tuple[list[Submission], list[str]]:
-    submissions, rejected = [], []
+def submissions_from(event: Mapping[str, Any]) -> tuple[dict[str, Submission], list[str]]:
+    """The batch's submissions by message ID, and the IDs of messages that aren't one."""
+    submissions, rejected = {}, []
     for record in event.get("Records", []):
         if record.get("eventSource") != "aws:sqs":
             continue
         try:
-            submissions.append(Submission.model_validate_json(record["body"]))
+            submissions[record["messageId"]] = Submission.model_validate_json(record["body"])
         except ValidationError as e:
             print(f"rejected message {record['messageId']}: {e}")
             rejected.append(record["messageId"])
