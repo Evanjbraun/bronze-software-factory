@@ -79,6 +79,7 @@ class Status(Record):
     spent_month_usd: float
     open_prs: int
     tasks: tuple[TaskStatus, ...]
+    parked: int = 0  # submissions the ingest path gave up on, held for the maintainer
 
 
 def read_control(storage: Storage) -> Control:
@@ -96,7 +97,9 @@ def read_status(storage: Storage) -> Status | None:
     return Status.model_validate_json(data) if data else None
 
 
-def snapshot(tasks: list[TaskStatus], limits: Limits, control: Control, now: datetime) -> Status:
+def snapshot(
+    tasks: list[TaskStatus], limits: Limits, control: Control, now: datetime, parked: int = 0
+) -> Status:
     plain = [t.task for t in tasks]
     return Status(
         at=now,
@@ -107,6 +110,7 @@ def snapshot(tasks: list[TaskStatus], limits: Limits, control: Control, now: dat
         spent_month_usd=spent(plain, month_start(now)),
         open_prs=open_prs(plain),
         tasks=tuple(sorted(tasks, key=lambda t: t.task.id)),
+        parked=parked,
     )
 
 

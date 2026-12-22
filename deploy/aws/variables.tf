@@ -26,6 +26,12 @@ variable "lambda_zip" {
   default     = "../../dist/lambda.zip"
 }
 
+variable "inbox_schedule" {
+  description = "How often the dispatcher looks for new submissions. Every other run takes them too."
+  type        = string
+  default     = "rate(1 minute)"
+}
+
 variable "sweep_schedule" {
   description = "How often the dispatcher sweeps for timeouts, reviews and merges. Events wake it too."
   type        = string

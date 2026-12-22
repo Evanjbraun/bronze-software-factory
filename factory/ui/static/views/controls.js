@@ -71,6 +71,8 @@ export function render(el, st) {
           h("dt", {}, "Feed"), h("dd", { class: "mono" }, st.meta.feed || "—"),
           h("dt", {}, "Dispatcher"), h("dd", {}, status ? `last ran ${ago(status.at)} (${when(status.at)})` : "no status yet"),
           h("dt", {}, "Sweep"), h("dd", {}, "every 10 minutes, and on every event"),
+          h("dt", {}, "Submissions"), h("dd", {}, "taken within a minute of arriving"),
+          h("dt", {}, "Parked"), h("dd", {}, status?.parked ? `${status.parked}: fix the cause, then redrive them to the ingest queue` : "none"),
           h("dt", {}, "This page"), h("dd", {}, "reads the feed only; it can write the Stop switch and nothing else"),
           h("dt", {}, "Version"), h("dd", {}, st.meta.version || "—")),
           st.meta.demo ? h("p", { class: "note", style: { marginBottom: 0 } }, "Demo: a month of invented work, made by the real state machine. Stop and Resume work here too.") : null)))));

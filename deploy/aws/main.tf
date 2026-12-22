@@ -1,6 +1,6 @@
 # Bronze Software Factory on AWS. GitHub stays the code host; everything here is compute,
 # state and secrets. Idle, it costs little: no NAT gateway, on-demand DynamoDB, and a
-# dispatcher that runs only on events and a short sweep.
+# dispatcher that runs only on events and timers.
 
 data "aws_availability_zones" "available" {
   state = "available"
@@ -141,18 +141,23 @@ resource "aws_s3_bucket_lifecycle_configuration" "feed" {
   }
 }
 
+# Submissions the factory couldn't take, parked for the maintainer, who fixes the cause and
+# redrives them to the inbox. The control center shows how many wait here.
 resource "aws_sqs_queue" "dead" {
   name                      = "${var.name}-inbox-dead"
   message_retention_seconds = 1209600
 }
 
 # The ingest path. Every source sends a Submission here; permission to send is the approval.
+# The dispatcher reads it on every run; nothing invokes the dispatcher from it.
 resource "aws_sqs_queue" "inbox" {
-  name                       = "${var.name}-inbox"
-  visibility_timeout_seconds = 1800 # six times the dispatcher's timeout, as AWS advises
+  name = "${var.name}-inbox"
+  # A submission the dispatcher couldn't take, say because GitHub was down, comes back after
+  # this; longer than the dispatcher's timeout, so no run takes one another is working on.
+  visibility_timeout_seconds = 600
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.dead.arn
-    maxReceiveCount     = 5
+    maxReceiveCount     = 15 # about two and a half hours of tries, then it's parked
   })
 }
 
@@ -371,8 +376,14 @@ resource "aws_iam_role_policy" "dispatcher" {
       },
       {
         Effect   = "Allow"
-        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage"]
         Resource = aws_sqs_queue.inbox.arn
+      },
+      {
+        # To park a message that isn't a submission, and to count what's parked.
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage", "sqs:GetQueueAttributes"]
+        Resource = aws_sqs_queue.dead.arn
       },
       {
         Effect   = "Allow"
@@ -491,6 +502,8 @@ resource "aws_lambda_function" "dispatcher" {
       FACTORY_APP_CLIENT_ID    = var.app_client_id
       FACTORY_APP_KEY_SECRET   = aws_secretsmanager_secret.app_key.arn
       FACTORY_SEAL_SECRET      = aws_secretsmanager_secret.seal.arn
+      FACTORY_INBOX_URL        = aws_sqs_queue.inbox.url
+      FACTORY_PARKED_URL       = aws_sqs_queue.dead.url
     }, var.limits)
   }
   depends_on = [aws_cloudwatch_log_group.dispatcher]
@@ -581,13 +594,17 @@ resource "aws_s3_bucket_notification" "transcripts" {
   depends_on = [aws_lambda_permission.relay]
 }
 
-# What wakes the dispatcher: submissions, jobs stopping, and the sweep.
+# What wakes the dispatcher: the inbox timer, jobs stopping, and the sweep. All invoke it
+# asynchronously, so one that arrives during a run waits and Lambda tries it again. An SQS
+# trigger instead would hide each refused submission for the visibility timeout and count
+# the refusal toward parking it.
 
-resource "aws_lambda_event_source_mapping" "inbox" {
-  event_source_arn        = aws_sqs_queue.inbox.arn
-  function_name           = aws_lambda_function.dispatcher.arn
-  batch_size              = 10
-  function_response_types = ["ReportBatchItemFailures"]
+# Every run is a full pass and the timers come round again, so a failed or long-delayed
+# invocation isn't worth running late.
+resource "aws_lambda_function_event_invoke_config" "dispatcher" {
+  function_name                = aws_lambda_function.dispatcher.function_name
+  maximum_retry_attempts       = 0
+  maximum_event_age_in_seconds = 900
 }
 
 resource "aws_cloudwatch_event_rule" "job_stopped" {
@@ -657,5 +674,19 @@ resource "aws_scheduler_schedule" "sweep" {
     arn      = aws_lambda_function.dispatcher.arn
     role_arn = aws_iam_role.scheduler.arn
     input    = jsonencode({ source = "sweep" })
+  }
+}
+
+# Takes new submissions. With nothing in the inbox, its run ends in about a second.
+resource "aws_scheduler_schedule" "inbox" {
+  name                = "${var.name}-inbox"
+  schedule_expression = var.inbox_schedule
+  flexible_time_window {
+    mode = "OFF"
+  }
+  target {
+    arn      = aws_lambda_function.dispatcher.arn
+    role_arn = aws_iam_role.scheduler.arn
+    input    = jsonencode({ source = "inbox" })
   }
 }

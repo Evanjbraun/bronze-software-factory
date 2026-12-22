@@ -19,7 +19,11 @@ SECTIONS = (
 
 
 def render_report(
-    tasks: Iterable[Task], limits: Limits, now: datetime, control: Control | None = None
+    tasks: Iterable[Task],
+    limits: Limits,
+    now: datetime,
+    control: Control | None = None,
+    parked: int = 0,
 ) -> str:
     tasks = sorted(tasks, key=lambda t: t.id)
     day = spent(tasks, now - timedelta(days=1))
@@ -42,6 +46,11 @@ def render_report(
         )
     if limits.max_workers == 0:
         out.append("**Dispatch is stopped:** FACTORY_MAX_WORKERS is 0.")
+    if parked:
+        out.append(
+            f"**Parked submissions: {parked}.** The factory couldn't take them after repeated "
+            "tries; the dispatcher's log says why. Fix that, then send them back to the inbox."
+        )
     for title, states in SECTIONS:
         lines = [_line(t, now) for t in tasks if t.state in states]
         if lines:

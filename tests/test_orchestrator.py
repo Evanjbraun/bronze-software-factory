@@ -510,6 +510,42 @@ def test_a_command_that_fails_is_tried_again_next_run_without_repeating_the_rest
     assert len(w.jobs("builder")) == 1 and len(w.jobs("evidence")) == 1
 
 
+def test_a_submission_whose_task_wasn_t_saved_is_delivered_again():
+    w = World()
+    save, failures = w.store.save, []
+
+    def flaky(record: TaskRecord, expected: int | None) -> None:
+        if not failures:
+            failures.append(record.task.id)
+            raise RuntimeError("DynamoDB: throughput exceeded")
+        save(record, expected)
+
+    w.store.save = flaky  # type: ignore[method-assign]
+    submission = Submission(id="s1", repo=REPO, contract=contract())
+    w.run(submission)
+    assert w.orchestrator.unaccepted == ["s1"] and "s1" not in w.store.records
+    w.run(submission)
+    assert w.orchestrator.unaccepted == [] and w.record().task.state == State.RUNNING
+    assert len(w.jobs("builder")) == 2  # the first one's result is never read
+
+
+def test_the_status_and_report_count_parked_submissions():
+    w = World()
+    w.orchestrator.parked = lambda: 2
+    w.run()
+    status = read_status(w.feed)
+    assert status is not None and status.parked == 2
+    assert "Parked submissions: 2." in (w.feed.read("report.md") or b"").decode()
+
+    def unreadable() -> int:
+        raise RuntimeError("SQS: access denied")
+
+    w.orchestrator.parked = unreadable
+    w.run()  # the rest of the run goes on
+    status = read_status(w.feed)
+    assert status is not None and status.parked == 0
+
+
 @pytest.mark.parametrize("bad", ["a..b", ".x", "x.", "x.lock", "tâche", "x" * 65, "a/b"])
 def test_task_ids_must_make_branch_and_job_names(bad):
     with pytest.raises(ValidationError):

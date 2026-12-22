@@ -293,38 +293,94 @@ def mirror(tmp_path: Path) -> tuple[Path, Task]:
     return origin, task
 
 
-def test_the_handler_takes_submissions_and_rejects_malformed_messages():
-    good = Submission(id="s1", repo="acme/app", contract=contract())
-    event = {
-        "Records": [
-            {"eventSource": "aws:sqs", "messageId": "m1", "body": good.model_dump_json()},
-            {"eventSource": "aws:sqs", "messageId": "m2", "body": json.dumps({"id": "x"})},
-        ]
-    }
-    submissions, rejected = handler.submissions_from(event)
-    assert submissions == {"m1": good} and rejected == ["m2"]
-    assert handler.submissions_from({"detail-type": "ECS Task State Change"}) == ({}, [])
+def inbox(monkeypatch) -> tuple[Any, str, str]:
+    """The ingest queue and its dead-letter queue, as Terraform makes them."""
+    sqs = boto3.client("sqs")
+    parked = sqs.create_queue(QueueName="inbox-dead")["QueueUrl"]
+    arn = sqs.get_queue_attributes(QueueUrl=parked, AttributeNames=["QueueArn"])["Attributes"]
+    redrive = {"deadLetterTargetArn": arn["QueueArn"], "maxReceiveCount": "15"}
+    url = sqs.create_queue(QueueName="inbox", Attributes={"RedrivePolicy": json.dumps(redrive)})
+    monkeypatch.setenv("FACTORY_INBOX_URL", url["QueueUrl"])
+    monkeypatch.setenv("FACTORY_PARKED_URL", parked)
+    monkeypatch.setattr(handler, "_client", lambda name: sqs)
+    return sqs, url["QueueUrl"], parked
 
 
-def test_the_handler_sends_back_only_the_submissions_whose_repository_failed(monkeypatch):
+def waiting(sqs: Any, queue: str) -> tuple[int, int]:
+    """Messages that a run could take now, and those hidden until their timeout."""
+    names = ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"]
+    found = sqs.get_queue_attributes(QueueUrl=queue, AttributeNames=names)["Attributes"]
+    return int(found[names[0]]), int(found[names[1]])
+
+
+class Ran:
+    """An orchestrator that records what a run was given and fails the submissions named."""
+
+    def __init__(self, parked: Any = lambda: 0, failing: tuple[str, ...] = ()):
+        self.counted, self.failing, self.given = parked, failing, None
+        self.unaccepted: list[str] = []
+        self.parked = -1
+
+    def run(self, submissions: list[Submission]) -> None:
+        self.given, self.parked = submissions, self.counted()
+        self.unaccepted = [s.id for s in submissions if s.id in self.failing]
+
+
+def test_every_run_takes_the_inbox_and_leaves_what_it_couldn_t_take(monkeypatch):
+    sqs, url, _ = inbox(monkeypatch)
     good = Submission(id="s1", repo="acme/app", contract=contract())
     bad = Submission(id="s2", repo="acme/gone", contract=contract())
+    send(sqs, url, good)
+    send(sqs, url, bad)
+    ran = Ran(failing=("s2",))
+    monkeypatch.setattr(handler, "build", lambda env, parked: ran)
+    # A job stopping wakes the dispatcher, and that run takes the submissions too.
+    assert handler.handler({"source": "aws.ecs"}) == {"received": 2, "taken": 1, "parked": 0}
+    assert ran.given is not None and sorted(s.id for s in ran.given) == ["s1", "s2"]
+    assert waiting(sqs, url) == (0, 1)  # s2 comes back after the visibility timeout
 
-    class Ran:
-        unaccepted: list[str] = []
 
-        def run(self, submissions: list[Submission]) -> None:
-            assert submissions == [good, bad]
-            self.unaccepted = ["s2"]
+def test_a_message_that_isn_t_a_submission_is_parked_at_once(monkeypatch):
+    sqs, url, parked = inbox(monkeypatch)
+    sqs.send_message(QueueUrl=url, MessageBody=json.dumps({"id": "x"}))
+    ran: list[Ran] = []
+    monkeypatch.setattr(handler, "build", lambda env, parked: ran.append(Ran(parked)) or ran[0])
+    assert handler.handler({"source": "inbox"}) == {"received": 1, "taken": 0, "parked": 1}
+    assert waiting(sqs, url) == (0, 0) and ran[0].given == [] and ran[0].parked == 1
+    [message] = sqs.receive_message(QueueUrl=parked, MessageAttributeNames=["All"])["Messages"]
+    assert json.loads(message["Body"]) == {"id": "x"}
+    assert "Submission" in message["MessageAttributes"]["reason"]["StringValue"]
 
-    monkeypatch.setattr(handler, "build", lambda env: Ran())
-    event = {
-        "Records": [
-            {"eventSource": "aws:sqs", "messageId": "m1", "body": good.model_dump_json()},
-            {"eventSource": "aws:sqs", "messageId": "m2", "body": bad.model_dump_json()},
-        ]
-    }
-    assert handler.handler(event) == {"batchItemFailures": [{"itemIdentifier": "m2"}]}
+
+def test_the_inbox_timer_does_nothing_while_nothing_waits(monkeypatch):
+    inbox(monkeypatch)
+
+    def build(env: Any, parked: Any) -> None:
+        raise AssertionError("an empty inbox needs no run")
+
+    monkeypatch.setattr(handler, "build", build)
+    assert handler.handler({"source": "inbox"}) == {"received": 0}
+
+
+def test_the_sweep_runs_with_an_empty_inbox(monkeypatch):
+    inbox(monkeypatch)
+    ran = Ran()
+    monkeypatch.setattr(handler, "build", lambda env, parked: ran)
+    assert handler.handler({"source": "sweep"}) == {"received": 0, "taken": 0, "parked": 0}
+    assert ran.given == []
+
+
+def test_a_run_takes_its_share_of_the_inbox_and_leaves_the_rest_waiting(monkeypatch):
+    sqs, url, _ = inbox(monkeypatch)
+    for n in range(25):
+        send(sqs, url, Submission(id=f"s{n}", repo="acme/app", contract=contract()))
+    monkeypatch.setattr(handler, "MAX_TAKEN", 12)
+    monkeypatch.setattr(handler, "build", lambda env, parked: Ran())
+    assert handler.handler({"source": "inbox"}) == {"received": 12, "taken": 12, "parked": 0}
+    assert waiting(sqs, url) == (13, 0)
+    monkeypatch.setattr(handler, "MAX_TAKEN", 100)
+    assert handler.handler({"source": "inbox"})["taken"] == 13
+    assert waiting(sqs, url) == (0, 0)
 
 
 def test_submit_sends_a_ready_contract_to_the_queue(tmp_path):

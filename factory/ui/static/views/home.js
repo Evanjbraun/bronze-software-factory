@@ -84,6 +84,12 @@ export function banners(st) {
       h("div", { class: "grow" }, h("b", {}, "The circuit breaker is open."), " The last runs failed for infrastructure or provider reasons; dispatch pauses for an hour."),
       h("a", { class: "btn btn-sm", href: "#/controls" }, "Details")));
   }
+  if (status.parked > 0) {
+    const n = status.parked, them = n === 1 ? "it" : "them";
+    out.push(h("div", { class: "banner warn" }, icon("alert"),
+      h("div", { class: "grow" }, h("b", {}, n === 1 ? "1 submission is parked." : `${n} submissions are parked.`),
+        ` The factory couldn't take ${them} after repeated tries; the dispatcher's log says why. Fix that, then redrive ${them} to the ingest queue. Parked submissions are kept 14 days.`)));
+  }
   if (Date.now() - ts(status.at) > 25 * 60e3) {
     out.push(h("div", { class: "banner warn" }, icon("alert"),
       h("div", { class: "grow" }, h("b", {}, "The dispatcher has been silent."), ` Its last status is from ${ago(status.at)}; the sweep runs every 10 minutes.`)));

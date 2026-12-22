@@ -7,11 +7,11 @@ Its compute, state and secrets live in your AWS account, deployed with Terraform
 
 | Piece | AWS service | Notes |
 |---|---|---|
-| Dispatcher | Lambda | The only writer of task records. Woken by submissions, jobs stopping, and a 10-minute sweep. |
+| Dispatcher | Lambda | The only writer of task records. Woken by a one-minute inbox timer, jobs stopping, and a 10-minute sweep. |
 | Transcript relay | Lambda | Copies each agent's transcript from its job's sealed folder into the feed, every 10 seconds while it works. |
 | Jobs | ECS Fargate | Builder, reviewer, checks, merge checks and publishing, each in a fresh container. |
 | Task records | DynamoDB | One item per task, saved only over the revision it read. |
-| Ingest path | SQS | Every task source sends a submission here. Permission to send is the approval. |
+| Ingest path | SQS | Every task source sends a submission here. Permission to send is the approval. Every dispatcher run reads it. Submissions the factory can't take are parked in a second queue. |
 | Artifacts | S3 | Job inputs, results and bundles under `jobs/`, kept 30 days. |
 | Feed | S3 | What the UI and `factory status` read: `status.json`, the event log (each finished day folded into one file), `report.md`, `prompts.json`, agents' transcripts, and `control.json`, the Stop switch. Transcripts move to Glacier Instant Retrieval after 30 days. |
 | UI role | IAM | Reads the feed and can press Stop, nothing else. |
@@ -92,6 +92,13 @@ The factory opens a draft pull request, runs its checks and review, and marks th
 request ready with a review packet. Approve it on GitHub and the factory merges it, after
 checking it merged into the current default branch. Job logs are in CloudWatch under
 `/bronze-factory/jobs`.
+
+A submission waits at most about a minute: every dispatcher run takes what is in the queue.
+One the factory can't take, say because GitHub is down, is tried again every 10 minutes. After
+about two and a half hours it is parked in the `parked_queue_url` queue, and so is a message
+that isn't a submission at all. The UI and `factory status` show how many are parked. The
+dispatcher's log (`/aws/lambda/<dispatcher>`) says why. Fix the cause, then send them back with
+**Start DLQ redrive** on that queue in the SQS console. Parked submissions are kept 14 days.
 
 ## 7. Watch it, and stop it
 

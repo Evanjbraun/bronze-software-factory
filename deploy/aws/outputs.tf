@@ -3,6 +3,11 @@ output "queue_url" {
   value       = aws_sqs_queue.inbox.url
 }
 
+output "parked_queue_url" {
+  description = "Submissions the factory couldn't take. Fix the cause, then redrive them to the ingest queue."
+  value       = aws_sqs_queue.dead.url
+}
+
 output "ecr_repository_url" {
   description = "Push the job image here."
   value       = aws_ecr_repository.jobs.repository_url

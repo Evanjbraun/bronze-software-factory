@@ -143,9 +143,11 @@ class Orchestrator:
         now: Callable[[], datetime],
         feed: Storage,
         say: Callable[[str], None] = print,
+        parked: Callable[[], int] = lambda: 0,
     ):
         self.store, self.runner, self.host, self.policy = store, runner, host, policy
         self.limits, self.now, self.feed, self.say = limits, now, feed, say
+        self.parked = parked  # how many submissions the ingest path gave up on
         self.unaccepted: list[str] = []  # the last run's submissions to deliver again
 
     def run(self, submissions: list[Submission]) -> dict[str, TaskRecord]:
@@ -159,12 +161,17 @@ class Orchestrator:
         loaded = {n: r.model_copy() for n, r in records.items()}
         risks: dict[str, frozenset[str]] = {}
         events: list[Event] = []
+        submitted: dict[str, str] = {}  # submission ID: the task it added or restarted
         for submission in submissions:
             try:
-                events += self._submitted(submission, records, loaded, risks)
+                found = self._submitted(submission, records, loaded, risks)
             except Exception as e:
                 self.say(f"submission {submission.id}: {e!r}; it will be delivered again")
                 self.unaccepted.append(submission.id)
+                continue
+            events += found
+            if found:
+                submitted[submission.id] = submission.task or submission.id
         for n in list(records):
             events += self._retry(records, n)
             events += self._finished_jobs(records, n)
@@ -188,6 +195,7 @@ class Orchestrator:
         for n in records:
             self._safely(n, "asking for checks", self._ask_missing_evidence, records, n)
             self._safely(n, "cancelling its jobs", self._cancel_leftovers, records, n)
+        unsaved: set[str] = set()
         for n, record in records.items():
             before = loaded.get(n)
             if record != before:
@@ -197,6 +205,15 @@ class Orchestrator:
                     self.store.save(records[n], before.revision if before else None)
                 except Exception as e:  # a Conflict: the next run reads it again
                     self.say(f"task {n}: saving failed: {e!r}")
+                    unsaved.add(n)
+        # A submission whose task wasn't saved would be lost: deliver it again. A job it
+        # started this run is then left unread, which costs less than losing the task.
+        self.unaccepted += [s for s, n in submitted.items() if n in unsaved]
+        try:
+            parked = self.parked()
+        except Exception as e:
+            self.say(f"counting parked submissions failed: {e!r}")
+            parked = 0
         now = self.now()
         status = snapshot(
             [
@@ -212,9 +229,11 @@ class Orchestrator:
             self.limits,
             control,
             now,
+            parked,
         )
         log = entries(steps, {n: r.repo for n, r in records.items()}, now)
-        report = render_report([r.task for r in records.values()], self.limits, now, control)
+        tasks_now = [r.task for r in records.values()]
+        report = render_report(tasks_now, self.limits, now, control, parked)
         publish(self.feed, status, log, report)
         compact(self.feed, f"{now:%Y-%m-%d}")
         prompts = read_prompts(self.feed)
