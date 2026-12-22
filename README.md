@@ -9,7 +9,7 @@ room, so the factory never produces more than you can read.
 
 ## Status
 
-Private, in development. Built so far:
+In development, not yet ready for production use. Built so far:
 
 - the Durable Orchestrator's rules: a pure transition function, admission control, a
   circuit breaker and spend caps (`factory/transition.py`, `factory/dispatch.py`);
